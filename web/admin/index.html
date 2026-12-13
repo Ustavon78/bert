@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bert — Verwaltung</title>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <div>
+      <h1>Bert</h1>
+      <p class="muted small">Verwaltung der Raumdisplays</p>
+    </div>
+    <nav aria-label="Abschnitte">
+      <a href="#sec-status">Status</a>
+      <a href="#sec-devices">Geräte</a>
+      <a href="#sec-firmware">Firmware</a>
+      <a href="#sec-logs">Protokoll</a>
+      <a href="#sec-schedule">Zeiten</a>
+      <a href="#sec-teachers">Lehrkräfte</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- Status -->
+  <section id="sec-status">
+    <div class="section-head">
+      <h2>Status</h2>
+      <button type="button" id="reload-btn" class="small">Neu laden</button>
+    </div>
+    <div id="status-cards" class="cards"></div>
+    <div id="status-body" class="muted">Lädt …</div>
+
+    <h3>Aktualisieren</h3>
+    <p class="small muted">Startet den Scraper und danach den Renderer auf dem Server.</p>
+    <div class="row">
+      <button id="refresh-btn" type="button" class="primary">Jetzt aktualisieren</button>
+      <span id="refresh-state" class="small muted"></span>
+    </div>
+    <pre id="refresh-output" class="hidden"></pre>
+  </section>
+
+  <!-- Geräte -->
+  <section id="sec-devices">
+    <div class="section-head">
+      <h2>Geräte</h2>
+      <span id="device-count" class="small muted"></span>
+    </div>
+
+    <div class="row toolbar">
+      <div class="grow">
+        <label for="device-search">Suchen</label>
+        <input id="device-search" type="search" placeholder="ID, Raum oder Name" autocomplete="off">
+      </div>
+      <div>
+        <label for="device-filter">Status</label>
+        <select id="device-filter">
+          <option value="">alle</option>
+          <option value="ok">ok</option>
+          <option value="overdue">überfällig</option>
+          <option value="never_seen">nie gesehen</option>
+          <option value="deactivated">deaktiviert</option>
+          <option value="error">mit Fehler</option>
+          <option value="setup">Einrichtung offen</option>
+        </select>
+      </div>
+      <button type="button" id="device-create-open">Gerät anlegen</button>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th><th>Raum</th><th>Name</th><th>Status</th>
+            <th>Letzter Kontakt</th><th>Firmware</th><th>Sicherheit</th><th></th>
+          </tr>
+        </thead>
+        <tbody id="device-rows"><tr><td colspan="8" class="muted">Lädt …</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Firmware -->
+  <section id="sec-firmware">
+    <div class="section-head">
+      <h2>Firmware</h2>
+      <span id="firmware-signing" class="small muted"></span>
+    </div>
+    <p class="small muted">
+      Datei signieren und dann hochladen. Der Name auf dem Server wird
+      <span class="mono">&lt;board&gt;_&lt;version&gt;.bin</span>.
+      Ohne gültige Signatur wird die Datei abgelehnt, sobald ein öffentlicher Schlüssel hinterlegt ist.
+    </p>
+    <form id="firmware-upload" class="row">
+      <div><label for="fw-board">Board</label><input id="fw-board" name="board" required value="xiao_ee05" size="14"></div>
+      <div><label for="fw-version">Version</label><input id="fw-version" name="version" required placeholder="0.5.0" size="8"></div>
+      <div class="grow"><label for="fw-file">Datei</label><input id="fw-file" name="file" type="file" required></div>
+      <label class="check"><input id="fw-overwrite" type="checkbox"> ersetzen</label>
+      <button type="submit" class="primary">Hochladen</button>
+    </form>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Board</th><th>Version</th><th>Größe</th><th>Signatur</th><th>SHA-256</th><th>Geändert</th><th>Geräte</th><th></th></tr>
+        </thead>
+        <tbody id="firmware-rows"><tr><td colspan="8" class="muted">Lädt …</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Protokoll -->
+  <section id="sec-logs">
+    <div class="section-head">
+      <h2>Protokoll</h2>
+      <span id="log-meta" class="small muted"></span>
+    </div>
+    <div class="row toolbar">
+      <div>
+        <label for="log-kind">Art</label>
+        <select id="log-kind">
+          <option value="">alle</option>
+          <option value="admin">Verwaltung</option>
+          <option value="auth">Anmeldung</option>
+          <option value="setup">Einrichtung</option>
+          <option value="firmware">Firmware</option>
+          <option value="device">Gerät</option>
+          <option value="system">System</option>
+        </select>
+      </div>
+      <div>
+        <label for="log-level">Stufe</label>
+        <select id="log-level">
+          <option value="">alle</option>
+          <option value="info">Info</option>
+          <option value="warning">Warnung</option>
+          <option value="error">Fehler</option>
+        </select>
+      </div>
+      <label class="check"><input id="log-auto" type="checkbox"> automatisch alle 10 s</label>
+      <button type="button" id="log-refresh">Aktualisieren</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Zeit</th><th>Art</th><th>Gerät</th><th>Meldung</th><th>Benutzer</th></tr></thead>
+        <tbody id="log-rows"><tr><td colspan="5" class="muted">Lädt …</td></tr></tbody>
+      </table>
+    </div>
+    <div class="row">
+      <button type="button" id="log-more" class="small hidden">Ältere Einträge laden</button>
+    </div>
+  </section>
+
+  <!-- Aufwachzeiten -->
+  <section id="sec-schedule">
+    <div class="section-head">
+      <h2>Aufwachzeiten</h2>
+      <span id="schedule-settings" class="small muted"></span>
+    </div>
+    <p class="small muted">Ohne Einträge schläft jedes Gerät für seine eigene Zeit.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Wochentag</th><th>Uhrzeit</th><th></th></tr></thead>
+        <tbody id="schedule-rows"></tbody>
+      </table>
+    </div>
+    <div class="row">
+      <button id="schedule-add" type="button">Zeile hinzufügen</button>
+      <button id="schedule-save" type="button" class="primary">Speichern</button>
+    </div>
+    <div id="schedule-warnings"></div>
+
+    <h3>Vorschau</h3>
+    <form id="schedule-preview" class="row">
+      <div><label for="preview-device">Geräte-ID</label><input id="preview-device" value="0" size="8"></div>
+      <div><label for="preview-count">Anzahl</label><input id="preview-count" type="number" min="1" max="50" value="10" size="4"></div>
+      <button type="submit">Anzeigen</button>
+    </form>
+    <pre id="preview-output" class="hidden"></pre>
+  </section>
+
+  <!-- Lehrkräfte -->
+  <section id="sec-teachers">
+    <div class="section-head">
+      <h2>Lehrkräfte</h2>
+    </div>
+    <form id="teacher-form" class="row toolbar">
+      <div><label for="teacher-abbr">Kürzel</label><input id="teacher-abbr" required maxlength="20" size="6"></div>
+      <div class="grow"><label for="teacher-name">Name</label><input id="teacher-name" required maxlength="80" size="24"></div>
+      <button type="submit" class="primary">Speichern</button>
+    </form>
+    <div class="row toolbar">
+      <div><label for="teacher-search">Suchen</label><input id="teacher-search" type="search" placeholder="Kürzel oder Name" size="16"></div>
+    </div>
+
+    <div id="teacher-missing" class="small"></div>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Kürzel</th><th>Name</th><th></th></tr></thead>
+        <tbody id="teacher-rows"><tr><td colspan="3" class="muted">Lädt …</td></tr></tbody>
+      </table>
+    </div>
+
+    <h3>Mehrere auf einmal</h3>
+    <p class="small muted">Eine Zeile pro Eintrag: <span class="mono">KÜRZEL=Name</span></p>
+    <textarea id="teacher-bulk" placeholder="MUE=Mustermann&#10;SCH=Schmidt"></textarea>
+    <div class="row"><button id="teacher-bulk-send" type="button">Importieren</button></div>
+  </section>
+
+  <p class="small muted">Stand der Seite: <span id="stamp">–</span></p>
+</main>
+
+<footer class="wrap small muted">
+  Bert — BeLL-Raumdisplays. Schreibende Anfragen brauchen <span class="mono">X-Requested-With: bert-admin</span>.
+</footer>
+
+<!-- Popups -->
+<dialog id="dialog-confirm" class="dialog">
+  <form method="dialog">
+    <header><h3 id="confirm-title">Bestätigen</h3></header>
+    <div class="dialog-body"><p id="confirm-text"></p></div>
+    <footer>
+      <button value="cancel">Abbrechen</button>
+      <button value="ok" id="confirm-ok" class="primary">OK</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="dialog-token" class="dialog">
+  <form method="dialog">
+    <header><h3 id="token-title">Zugangsdaten</h3></header>
+    <div class="dialog-body">
+      <p class="small muted">Nur jetzt sichtbar. Danach nicht mehr abrufbar.</p>
+      <pre id="token-text"></pre>
+    </div>
+    <footer><button class="primary" value="close">Schließen</button></footer>
+  </form>
+</dialog>
+
+<dialog id="dialog-device" class="dialog">
+  <header><h3 id="device-title">Gerät</h3></header>
+  <div id="device-dialog-body" class="dialog-body"></div>
+  <footer><button type="button" id="device-dialog-close">Schließen</button></footer>
+</dialog>
+
+<dialog id="dialog-image" class="dialog dialog-image">
+  <header><h3 id="image-title">Bild</h3></header>
+  <div class="dialog-body"><img id="image-preview" alt="Vorschau des Displays"></div>
+  <footer><button type="button" id="image-close">Schließen</button></footer>
+</dialog>
+
+<dialog id="dialog-create" class="dialog">
+  <form id="device-create" method="dialog">
+    <header><h3>Gerät anlegen</h3></header>
+    <div class="dialog-body">
+      <div class="row">
+        <div><label for="new-room">Raum</label><input id="new-room" name="room" required maxlength="40" size="10"></div>
+        <div class="grow"><label for="new-name">Name (optional)</label><input id="new-name" name="name" maxlength="60" size="20"></div>
+      </div>
+      <p class="small muted">Der Token wird nach dem Anlegen einmal angezeigt.</p>
+    </div>
+    <footer>
+      <button type="button" id="create-cancel">Abbrechen</button>
+      <button type="submit" id="create-submit" class="primary">Anlegen</button>
+    </footer>
+  </form>
+</dialog>
+</body>
+</html>

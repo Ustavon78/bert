@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import logging
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -33,12 +34,16 @@ from sqlalchemy import select, text, update
 import config  # noqa: F401  (loads the .env)
 from db import DEVICE_MODES, device_is_active, devices, engine, normalize_mode
 from admin_api import router as admin_router
+from events import clean_text, record_event
 from firmware_files import firmware_file, firmware_info
+from firmware_signature import inspect_firmware, require_signed
 from wake_schedule import in_ota_window, load_entries, sleep_seconds
 
 IMAGE_DIR = Path(os.getenv("IMAGE_DIR", "images"))
 # A deactivated device still checks in now and then, so that it notices when it is activated again.
 DEACTIVATED_SLEEP_SECONDS = int(os.getenv("DEACTIVATED_SLEEP_SECONDS", "14400"))
+# Requests per device and minute. A display normally sends one request per wake-up.
+DEVICE_REQUESTS_PER_MINUTE = int(os.getenv("DEVICE_REQUESTS_PER_MINUTE", "60"))
 # Seconds a device stays awake after our answer (download + refresh). The sleep time is
 # shortened by this, so that the device wakes up close to the scheduled time.
 BUSY_SECONDS = {"image": 40, "ota": 90}
@@ -93,6 +98,25 @@ def require_active(dev) -> None:
         raise HTTPException(status_code=403, detail="Device deactivated")
 
 
+# In-memory limit per device. nginx limits per address; this stops one device from
+# filling the queue for all others.
+_device_hits: dict[str, list[float]] = {}
+
+
+def limited_device(dev=Depends(current_device)):
+    now = time.monotonic()
+    hits = [t for t in _device_hits.get(dev.id, []) if now - t < 60]
+    if len(hits) >= DEVICE_REQUESTS_PER_MINUTE:
+        log.warning("Device %s is sending too many requests", dev.id)
+        raise HTTPException(status_code=429, detail="Too many requests", headers={"Retry-After": "60"})
+    hits.append(now)
+    _device_hits[dev.id] = hits
+    if len(_device_hits) > 2000:  # forget devices that are gone
+        for key in [k for k, v in _device_hits.items() if not v or now - v[-1] > 3600]:
+            _device_hits.pop(key, None)
+    return dev
+
+
 # --------------------------------------------------------------------------
 # Check-in
 # --------------------------------------------------------------------------
@@ -108,6 +132,9 @@ class Checkin(BaseModel):
     batt_mv: int | None = Field(None, ge=0, le=10000)
     rssi: int | None = Field(None, ge=-150, le=0)
     err: str = Field("", max_length=100)       # last error of the device (e.g. a failed update)
+    setup: bool = False                        # settings were changed on the device
+    sb: bool | None = None                     # Secure Boot enabled
+    fe: bool | None = None                     # Flash Encryption enabled
 
 
 def decide_action(dev, body: Checkin, now: datetime, firmware_available: bool) -> str:
@@ -128,9 +155,10 @@ def decide_action(dev, body: Checkin, now: datetime, firmware_available: bool) -
 
 
 @app.post("/api/checkin")
-def checkin(body: Checkin, dev=Depends(current_device)):
+def checkin(body: Checkin, dev=Depends(limited_device)):
     now = _now()
     values = {"last_seen": now, "reported_hash": body.hash or None}
+    events: list[tuple[str, str, str]] = []  # (kind, level, message)
     if body.fw:
         values["reported_fw"] = body.fw
     if body.batt_mv is not None:
@@ -140,9 +168,22 @@ def checkin(body: Checkin, dev=Depends(current_device)):
     if body.board:
         values["board"] = body.board
     if body.err:
-        log.warning("Device %s (room %s) reports: %s", dev.id, dev.room, body.err)
-        values["last_error"] = body.err
+        error = clean_text(body.err, 100)
+        log.warning("Device %s (room %s) reports: %s", dev.id, dev.room, error)
+        values["last_error"] = error
         values["last_error_at"] = now
+        events.append(("device", "warning", f"Fehler vom Gerät: {error}"))
+    if body.setup:
+        values["setup_used_at"] = now
+        events.append(("setup", "info", "Einrichtung am Gerät wurde benutzt"))
+    if body.sb is not None:
+        values["secure_boot"] = body.sb
+        if body.sb != dev.secure_boot:
+            events.append(("device", "info", "Secure Boot " + ("aktiv" if body.sb else "nicht aktiv")))
+    if body.fe is not None:
+        values["flash_encryption"] = body.fe
+        if body.fe != dev.flash_encryption:
+            events.append(("device", "info", "Flash Encryption " + ("aktiv" if body.fe else "nicht aktiv")))
 
     sleep = DEACTIVATED_SLEEP_SECONDS
     fw_path = None
@@ -165,7 +206,11 @@ def checkin(body: Checkin, dev=Depends(current_device)):
 
     with engine.begin() as conn:
         conn.execute(update(devices).where(devices.c.id == dev.id).values(**values))
+        for kind, level, message in events:
+            record_event(kind, message, level=level, device_id=dev.id, conn=conn)
 
+    if action == "ota":
+        log.info("Device %s (room %s) installs firmware %s", dev.id, dev.room, dev.desired_fw)
     answer: dict = {"action": action, "sleep": sleep}
     if action == "ota":
         size, digest = firmware_info(fw_path)
@@ -181,7 +226,7 @@ def checkin(body: Checkin, dev=Depends(current_device)):
 # Downloads
 # --------------------------------------------------------------------------
 @app.get("/api/image")
-def get_image(dev=Depends(current_device)):
+def get_image(dev=Depends(limited_device)):
     """Send the current image. The device must store the hash from X-Image-Hash."""
     require_active(dev)
     if not dev.desired_hash:
@@ -196,14 +241,22 @@ def get_image(dev=Depends(current_device)):
 
 
 @app.get("/api/firmware/{board}/{version}")
-def get_firmware(board: str, version: str, dev=Depends(current_device)):
-    """Send the firmware, but only the version assigned to this device."""
+def get_firmware(board: str, version: str, dev=Depends(limited_device)):
+    """Send the firmware, but only the version and board assigned to this device."""
     require_active(dev)
     if version != dev.desired_fw:
         raise HTTPException(status_code=403, detail="Version not allowed")
+    if dev.board and board != dev.board:
+        raise HTTPException(status_code=403, detail="Board not allowed")
     path = firmware_file(board, version)
     if path is None:
         raise HTTPException(status_code=404, detail="Firmware not found")
+    signature = inspect_firmware(path)
+    if require_signed() and signature["state"] != "valid":
+        log.error("Refusing firmware %s for device %s: %s", path.name, dev.id, signature["detail"])
+        record_event("firmware", f"Download abgelehnt: {path.name} ({signature['detail']})",
+                     level="error", device_id=dev.id)
+        raise HTTPException(status_code=403, detail="Firmware signature is not valid")
     return FileResponse(path, media_type="application/octet-stream")
 
 

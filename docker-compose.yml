@@ -18,10 +18,13 @@ x-backend: &backend
     IMAGE_DIR: /data/images
     FIRMWARE_DIR: /data/firmware_bins
     CA_B64_FILE: /certs/ca.b64
+    FIRMWARE_PUBLIC_KEY_FILE: /keys/secure-boot-key.pub.pem
+    EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-30}
   volumes:
     - images:/data/images
     - firmware:/data/firmware_bins
     - ./certs/public:/certs:ro          # only the public part, never the keys
+    - ./firmware/keys:/keys:ro          # public firmware signing key, never the private key
   security_opt:
     - no-new-privileges:true
   cap_drop:
@@ -79,6 +82,7 @@ services:
     ports:
       - "80:80"
       - "443:443"
+      - "8443:8443"
     depends_on:
       api:
         condition: service_healthy

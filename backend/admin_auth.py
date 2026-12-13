@@ -27,9 +27,12 @@ ADMIN_PASSWORD_HASH = os.getenv("ADMIN_PASSWORD_HASH", "").strip()
 # Failed logins per client address: too many in a time window block that address for a while.
 MAX_FAILURES = 10
 WINDOW_SECONDS = 600
+# A successful Basic login is logged once per client and this interval, not on every request.
+SUCCESS_LOG_SECONDS = 1800
 
 _security = HTTPBasic(auto_error=False)
 _failures: dict[str, list[float]] = {}
+_last_success: dict[str, float] = {}
 
 
 def hash_password(password: str) -> str:
@@ -63,6 +66,15 @@ def _register_failure(address: str) -> None:
     _failures.setdefault(address, []).append(time.monotonic())
 
 
+def _log_auth(message: str, level: str = "info", user: str | None = None) -> None:
+    """Write to the event log. Imported here so that admin_passwd.py needs no database."""
+    try:
+        from events import record_event
+        record_event("auth", message, level=level, user=user)
+    except Exception:  # the login must work even when the log is not available
+        pass
+
+
 def admin_auth(request: Request, credentials: HTTPBasicCredentials | None = Depends(_security)) -> str:
     """FastAPI dependency: returns the admin user name or raises 401/403/429/503."""
     if not ADMIN_PASSWORD_HASH:
@@ -82,8 +94,14 @@ def admin_auth(request: Request, credentials: HTTPBasicCredentials | None = Depe
     password_ok = verify_password(credentials.password, ADMIN_PASSWORD_HASH)
     if not (user_ok and password_ok):
         _register_failure(address)
+        _log_auth(f"Fehlgeschlagene Anmeldung von {address}", level="warning")
         raise HTTPException(status_code=401, detail="Wrong user name or password",
                             headers={"WWW-Authenticate": 'Basic realm="Bert admin"'})
+
+    now = time.time()
+    if now - _last_success.get(address, 0.0) > SUCCESS_LOG_SECONDS:
+        _last_success[address] = now
+        _log_auth(f"Anmeldung von {address}", user=credentials.username)
 
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-requested-with") != "bert-admin":
         raise HTTPException(status_code=403, detail="Header 'X-Requested-With: bert-admin' is required")

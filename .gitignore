@@ -4,6 +4,14 @@
 secrets.h
 tokens*.txt
 
+# Never commit private keys. The public firmware signing key may be committed.
+*.pem
+*.key
+!firmware/keys/*.pub.pem
+
+# Signed release files are built locally and go to GitHub Releases.
+dist/
+
 *.db
 *.sqlite
 *.sqlite3
@@ -12,6 +20,7 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+.ruff_cache/
 
 .vp_cache/
 *.pickle

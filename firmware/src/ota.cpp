@@ -139,7 +139,8 @@ bool otaInstall(const Settings &s, const String &version, const String &sha256, 
   Serial.printf("OTA: installing %s (%u bytes)\n", version.c_str(), (unsigned)size);
 
   // Over https:// the connection is authenticated by the CA. The SHA-256 from the server
-  // protects against transfer errors. A signature of the firmware itself comes later.
+  // protects against transfer errors. The Secure Boot signature is checked by the
+  // bootloader (and by Update.end when Secure Boot is enabled) before the new app starts.
   WiFiClient *client = netClient(s);
   if (!client) return failed(version, "https needs a ca");
   HTTPClient http;

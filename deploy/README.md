@@ -7,7 +7,7 @@ Everything runs in five containers that are started and kept alive by Docker:
 | `db` | MariaDB. No port to the outside, only the other containers can reach it. |
 | `api` | The API for the displays and the admin page. Applies the database migrations on start. |
 | `worker` | Runs the scraper and then the renderer in a loop. |
-| `web` | nginx: HTTPS, the admin page, forwards `/api/` to the API. The only container with open ports (80, 443). |
+| `web` | nginx: HTTPS, the admin page (`index.html`, `style.css`, `app.js`), forwards `/api/` to the API. The only container with open ports (80, 443, 8443). |
 | `backup` | Dumps the database every night at 03:00 into `backups/`, keeps the last 14. |
 
 ## Requirements
@@ -28,8 +28,9 @@ The script asks for the school number, the VpMobil24 login, the IP address and t
 database and admin passwords are created automatically, a local certificate is created and
 everything is started. The admin password is shown once at the end.
 
-Afterwards open `https://<ip>/admin/`. The browser warns until it trusts the local CA: download
-`http://<ip>/pki/ca.crt` and import it as a trusted authority.
+Afterwards open `https://<ip>:8443/admin/`. The browser warns until it trusts the local CA: copy
+`certs/public/ca.crt` from the server (scp or USB) and import it as a trusted authority. The CA is
+not offered over plain HTTP.
 
 ## Adding a display
 
@@ -75,13 +76,34 @@ After a power failure everything starts again by itself (`restart: unless-stoppe
 - The certificates are valid from 2020 to 2060 on purpose: a display has no reliable clock and would
   reject a certificate that starts "today". Only Bert trusts this CA.
 
+## Firmware signing
+
+The admin page shows the signature state of every firmware file. Put the **public** Secure Boot key
+here (never the private key):
+
+```bash
+mkdir -p firmware/keys
+cp secure-boot-key.pub.pem firmware/keys/
+docker compose up -d api worker
+```
+
+Without this file, uploads are accepted but marked `nicht geprüft`. With it, the server rejects any
+file without a valid Secure Boot v2 signature, on upload and on download. Sign the file offline with
+`tools/sign_firmware.py` (see `SETUP-PROZESS.md`, section C.2).
+
 ## Security notes
 
-- Only ports 80 (redirect and CA download) and 443 are open. The database and the API are not reachable
-  from the network.
+- Only ports 80 (redirect), 443 (displays) and 8443 (admin) are open. The database and the API are
+  not reachable from the network. `/api/health` answers only inside the Docker network; the installer
+  checks the admin endpoint instead.
+- Port 443 serves only `/api/` and `/pki/`. The admin page and `/api/admin/` answer only on 8443.
+  The firewall must allow 8443 only from the admin network or the tunnel.
 - `.env` and `.env.db` contain secrets (mode 600). Do not commit them (see `gitignore-additions.txt`).
-- The admin API asks for the login itself, nginx adds HTTPS and request limits. Optionally restrict
-  `/admin/` to the admin PC in `web/nginx.conf`.
+- The admin API asks for the login itself, nginx adds HTTPS, a Content-Security-Policy and request
+  limits. Optionally restrict `/admin/` to the admin PC in `web/nginx.conf`.
+- The admin page is three static files: `web/admin/index.html`, `style.css`, `app.js`.
+- Admin actions, logins, setup reports and firmware changes go to the event log (30 days), shown
+  under "Protokoll" in the admin page.
 - Keep the OS updated (`unattended-upgrades` on Debian/Raspberry Pi OS).
 
 ## Troubleshooting

@@ -151,7 +151,9 @@ compose up -d
 echo -n "Waiting until the server answers"
 ready=0
 for _ in $(seq 1 90); do
-  if curl -ksf "https://127.0.0.1/api/health" >/dev/null 2>&1; then ready=1; break; fi
+  # 401 from the admin API proves that nginx and the API are up.
+  code="$(curl -ks -o /dev/null -w '%{http_code}' "https://127.0.0.1:8443/api/admin/status" || true)"
+  if [ "$code" = "200" ] || [ "$code" = "401" ]; then ready=1; break; fi
   echo -n "."
   sleep 2
 done
@@ -174,20 +176,24 @@ esac
 bold "Bert is running"
 cat <<SUMMARY
 
-  Admin page:     https://$PUBLIC_HOST/admin/
+  Admin page:     https://$PUBLIC_HOST:8443/admin/
   Admin user:     $ADMIN_USER_NAME
   Admin password: $ADMIN_PASSWORD
   >>> Write the password down now. It is shown only once.
       A new one can be created with:  ./epaper admin-password
 
   Certificate:    The browser shows a warning until it trusts the local CA.
-                  Download http://$SERVER_IP/pki/ca.crt and import it as a trusted authority
-                  (or keep clicking through the warning).
-                  The file is also here: certs/public/ca.crt
+                  Import certs/public/ca.crt as a trusted authority (copy it from
+                  this server with scp or a USB stick). It is not offered over HTTP.
+                  The CA for the displays is certs/public/ca.b64.
 
   Displays:       Add a display on the admin page (or: ./epaper add-device ROOM).
                   The display needs the CA, the server address and its id and token
                   over the serial console. The commands are shown when a display is created.
+
+  Firmware:       Sign releases offline with tools/sign_firmware.py. Put only the
+                  PUBLIC key at firmware/keys/secure-boot-key.pub.pem, then run
+                  docker compose up -d api worker. Without it, uploads are not checked.
 
   Backups:        every night at 03:00 in the folder backups/ (the last 14 are kept)
 

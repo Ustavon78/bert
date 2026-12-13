@@ -14,7 +14,9 @@ die() { echo "Error: $*" >&2; exit 1; }
 wait_healthy() {
   echo -n "Waiting until the server answers"
   for _ in $(seq 1 90); do
-    if curl -ksf "https://127.0.0.1/api/health" >/dev/null 2>&1; then echo " ok"; return 0; fi
+    # 401 from the admin API proves that nginx and the API are up.
+    code="$(curl -ks -o /dev/null -w '%{http_code}' "https://127.0.0.1:8443/api/admin/status" || true)"
+    if [ "$code" = "200" ] || [ "$code" = "401" ]; then echo " ok"; return 0; fi
     echo -n "."
     sleep 2
   done
@@ -83,10 +85,11 @@ cmd_admin_password() {
 
 cmd_add_device() {
   [ "$#" -ge 1 ] || die "Usage: ./epaper add-device ROOM [NAME]"
-  local output id token url
+  local output id token code url
   output="$(compose exec -T api python add_device.py "$@")"
   id="$(printf '%s\n' "$output" | sed -n 's/^ID: *//p')"
   token="$(printf '%s\n' "$output" | sed -n 's/^Token: *//p')"
+  code="$(printf '%s\n' "$output" | sed -n 's/^Setup code: *//p')"
   [ -n "$id" ] && [ -n "$token" ] || die "Could not create the device: $output"
   url="$(env_value PUBLIC_URL)"
   echo "Device created. Type these lines into the serial console of the display"
@@ -98,9 +101,11 @@ cmd_add_device() {
   [ -f certs/public/ca.b64 ] && echo "  set ca $(cat certs/public/ca.b64)"
   echo "  set id $id"
   echo "  set token $token"
+  [ -n "$code" ] && echo "  set setupcode $code"
   echo "  start"
   echo
-  echo "The token is shown only once."
+  echo "The token and the setup code are shown only once."
+  echo "Setup WLAN later: type 'setup-wlan' in the serial console."
 }
 
 cmd_teachers_import() {
@@ -194,7 +199,8 @@ case "${1:-help}" in
   status)
     compose ps
     echo
-    if curl -ksf "https://127.0.0.1/api/health" >/dev/null 2>&1; then echo "Server: answers"; else echo "Server: NOT answering"; fi
+    code="$(curl -ks -o /dev/null -w '%{http_code}' "https://127.0.0.1:8443/api/admin/status" || true)"
+    if [ "$code" = "200" ] || [ "$code" = "401" ]; then echo "Server: answers"; else echo "Server: NOT answering"; fi
     latest="$(ls -1t backups/epaper-*.sql.gz 2>/dev/null | head -n 1 || true)"
     echo "Latest backup: ${latest:-none}"
     df -h / | tail -n 1 | awk '{print "Disk: " $5 " used, " $4 " free"}'

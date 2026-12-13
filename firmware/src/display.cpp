@@ -18,6 +18,12 @@ uint8_t *displayAllocBuffer() {
 }
 
 void displayShow(const uint8_t *blackPlane, const uint8_t *redPlane) {
+#if PIN_EPD_PWR >= 0
+  // The EE05 switches the panel supply. On before the panel talks, off after hibernate.
+  pinMode(PIN_EPD_PWR, OUTPUT);
+  digitalWrite(PIN_EPD_PWR, HIGH);
+  delay(100);
+#endif
   SPI.end();
   SPI.begin(PIN_EPD_SCK, PIN_EPD_MISO, PIN_EPD_MOSI, PIN_EPD_CS);
   // initial = false: the whole screen is written anyway, no extra clearing pass needed.
@@ -25,6 +31,10 @@ void displayShow(const uint8_t *blackPlane, const uint8_t *redPlane) {
   display.epd2.writeImage(blackPlane, redPlane, 0, 0, EPD_WIDTH, EPD_HEIGHT, EPD_INVERT != 0, false, false);
   display.epd2.refresh(false);  // full refresh, blocks until the panel is done
   display.hibernate();
+#if PIN_EPD_PWR >= 0
+  digitalWrite(PIN_EPD_PWR, LOW);
+  pinMode(PIN_EPD_PWR, INPUT);  // no current through the pull-up of the switch
+#endif
 }
 
 void displayTestPattern() {

@@ -3,9 +3,11 @@
 
 #include <Preferences.h>
 
+#include "battery.h"
 #include "config.h"
 #include "display.h"
 #include "net.h"
+#include "setup_ap.h"
 
 static Preferences prefs;
 // Always opened read/write: this creates the namespace on first use. A read-only open
@@ -26,6 +28,7 @@ void loadSettings(Settings &s) {
   s.id = getOrEmpty("id");
   s.token = getOrEmpty("token");
   s.ca = getOrEmpty("ca");
+  s.setupcode = getOrEmpty("setupcode");
   prefs.end();
 }
 
@@ -49,6 +52,28 @@ void saveHash(const String &hash) {
   prefs.end();
 }
 
+bool setupPending() {
+  prefs.begin(NAMESPACE, false);
+  bool used = prefs.isKey("setup_used") && prefs.getBool("setup_used", false);
+  prefs.end();
+  return used;
+}
+
+void clearSetupPending() {
+  prefs.begin(NAMESPACE, false);
+  prefs.remove("setup_used");
+  prefs.end();
+}
+
+void saveNetworkSettings(const String &ssid, const String &pass, const String &server) {
+  prefs.begin(NAMESPACE, false);
+  prefs.putString("ssid", ssid);
+  if (pass.length()) prefs.putString("pass", pass);
+  prefs.putString("server", server);
+  prefs.putBool("setup_used", true);  // reported once at the next check-in
+  prefs.end();
+}
+
 static void printHelp() {
   Serial.println(F("Commands:"));
   Serial.println(F("  show                 show the current settings"));
@@ -58,6 +83,9 @@ static void printHelp() {
   Serial.println(F("  set id <value>       device id"));
   Serial.println(F("  set token <value>    device token"));
   Serial.println(F("  set ca <base64>      CA certificate of the server (one line, needed for https://)"));
+  Serial.println(F("  set setupcode <code> WPA2 password of the setup access point (8+ characters)"));
+  Serial.println(F("  setup-wlan           start the setup access point (10 minutes)"));
+  Serial.println(F("  batt                 show the battery voltage"));
   Serial.println(F("  reset-hash           forget the shown image (forces a new download)"));
   Serial.println(F("  factory-reset        delete all settings"));
   Serial.println(F("  test                 draw a test pattern on the display"));
@@ -74,7 +102,12 @@ static void showSettings() {
   if (s.ca.length()) Serial.printf("%u characters, sha256 %s)\n", (unsigned)s.ca.length(), sha256Prefix(s.ca).c_str());
   Serial.printf("id:     %s\n", s.id.c_str());
   Serial.printf("token:  %s\n", s.token.length() ? "(set)" : "(empty)");
+  Serial.printf("setup:  %s\n", s.setupcode.length() ? "(set)" : "(empty)");
   Serial.printf("hash:   %s\n", loadHash().c_str());
+  int battery = batteryMillivolts();
+  if (battery >= 0) {
+    Serial.printf("batt:   %d mV (%.2f V)\n", battery, battery / 1000.0f);
+  }
 }
 
 // Returns true if the console should be left ("start").
@@ -88,6 +121,12 @@ static bool handleCommand(String line) {
     return true;
   } else if (line == "test") {
     displayTestPattern();
+  } else if (line == "setup-wlan") {
+    runSetupAp();
+  } else if (line == "batt") {
+    int battery = batteryMillivolts();
+    if (battery < 0) Serial.println(F("This board has no battery measurement"));
+    else Serial.printf("Battery %d mV (%.2f V)\n", battery, battery / 1000.0f);
   } else if (line == "reset-hash") {
     prefs.begin(NAMESPACE, false);
     prefs.remove("hash");
@@ -107,7 +146,7 @@ static bool handleCommand(String line) {
     }
     String key = rest.substring(0, space);
     String value = rest.substring(space + 1);
-    if (key != "ssid" && key != "pass" && key != "server" && key != "id" && key != "token" && key != "ca") {
+    if (key != "ssid" && key != "pass" && key != "server" && key != "id" && key != "token" && key != "ca" && key != "setupcode") {
       Serial.println(F("ERROR unknown key"));
       return false;
     }
@@ -124,8 +163,17 @@ static bool handleCommand(String line) {
         return false;
       }
     }
+    if (key == "setupcode") {
+      bool valid = value.length() >= 8 && value.length() <= 32;
+      for (size_t i = 0; valid && i < value.length(); i++) valid = isalnum((unsigned char)value[i]);
+      if (!valid) {
+        Serial.println(F("ERROR the setup code must be 8 to 32 letters or digits"));
+        return false;
+      }
+    }
     prefs.begin(NAMESPACE, false);
     prefs.putString(key.c_str(), value);
+    prefs.putBool("setup_used", true);  // reported once at the next check-in
     prefs.end();
     Serial.printf("OK %s saved\n", key.c_str());
   } else if (line.length()) {

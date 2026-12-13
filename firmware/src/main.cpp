@@ -10,6 +10,7 @@
 #include <esp_sleep.h>
 
 #include "api.h"
+#include "battery.h"
 #include "config.h"
 #include "display.h"
 #include "net.h"
@@ -68,6 +69,8 @@ void setup() {
   Serial.begin(115200);
   delay(300);
   Serial.printf("\nBert firmware %s (%s)\n", FW_VERSION, BOARD_NAME);
+  int battery = batteryMillivolts();
+  if (battery > 0) Serial.printf("Battery %d mV\n", battery);
 
   // Must come first: goes back to the previous firmware if a fresh update keeps crashing.
   otaBootCheck();

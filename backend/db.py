@@ -72,6 +72,10 @@ devices = Table(
     Column("board", String(30)),                         # board type reported by the firmware
     Column("last_error", String(100)),                   # last error reported by the device
     Column("last_error_at", DateTime),
+    Column("secure_boot", Boolean),                      # Secure Boot enabled on the device (reported)
+    Column("flash_encryption", Boolean),                 # Flash Encryption enabled on the device (reported)
+    Column("setup_code", String(12)),                    # WLAN password of the setup access point
+    Column("setup_used_at", DateTime),                   # last setup over the console, until acknowledged
     Column("batt_mv", Integer),
     Column("rssi", Integer),
     Column("created_at", DateTime, nullable=False),
@@ -95,6 +99,20 @@ wake_schedules = Table(
     Column("name", String(40), nullable=False, default="default", index=True),
     Column("weekday", Integer, nullable=False),  # 0 = Monday ... 6 = Sunday
     Column("wake_time", Time, nullable=False),
+)
+
+
+# Log for the admin page: admin actions, logins, setup, firmware and device errors.
+# Rows older than EVENT_RETENTION_DAYS (default 30) are deleted automatically.
+events = Table(
+    "events", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("at", DateTime, nullable=False, index=True),
+    Column("level", String(10), nullable=False, default="info"),   # info | warning | error
+    Column("kind", String(30), nullable=False, index=True),        # admin | auth | setup | firmware | device | system
+    Column("device_id", String(12), index=True),
+    Column("user", String(40)),
+    Column("message", String(500), nullable=False),
 )
 
 

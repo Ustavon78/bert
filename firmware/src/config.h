@@ -12,10 +12,11 @@
 #define WIFI_TIMEOUT_MS 15000
 #define HTTP_TIMEOUT_MS 15000
 #define RETRY_SLEEP_SECONDS 900       // sleep time after an error (WiFi/server problem)
-#define MIN_SLEEP_SECONDS 10          // raise for production: protects the battery if the server sends 0
+#define MIN_SLEEP_SECONDS 120         // protects the battery if the server sends 0
 #define MAX_SLEEP_SECONDS 604800      // 7 days
 #define SERIAL_SETUP_WINDOW_MS 10000  // console window after power-on (not after timer wake-ups)
 #define SERIAL_LINE_MAX 1500          // longest console line (the CA certificate is about 550 characters)
+#define SETUP_AP_TIMEOUT_MS 600000    // the setup access point stops after 10 minutes
 
 // ---------------------------------------------------------------------------
 // Safety (updates and hangs)
@@ -34,6 +35,7 @@
 #define EPD_DRIVER GxEPD2_750c_Z08
 #define EPD_WIDTH 800
 #define EPD_HEIGHT 480
+// Both board types drive the same 7.5" tri-color panel (GDEW075Z08, 24-pin).
 
 // The server sends two bit planes (black, then red), 1 bit per pixel, 1 = ink.
 // GxEPD2 expects 0 = ink, so the planes are inverted when drawing. If black and white
@@ -56,9 +58,28 @@
 #define PIN_EPD_DC 27
 #define PIN_EPD_RST 26
 #define PIN_EPD_BUSY 25
+#define PIN_EPD_PWR -1    // panel supply is always on
+#define PIN_BATT_ADC -1   // no battery measurement
+#define PIN_BATT_ADC_EN -1
 #elif defined(BOARD_XIAO_EE05)
+// Seeed XIAO ePaper Display Board EE05 (XIAO ESP32-S3 Plus, 24-pin FPC connector).
+// Display pins from the EE05 schematic (V1.0). GPIO43/44 are UART0; the console runs
+// over USB, so the display can use them.
 #define BOARD_NAME "xiao_ee05"
-#error "Set the display pins for the XIAO EE05 here (see the Seeed wiki for the pin map)."
+#define PIN_EPD_SCK 7
+#define PIN_EPD_MISO -1   // the panel does not send data
+#define PIN_EPD_MOSI 9
+#define PIN_EPD_CS 44
+#define PIN_EPD_DC 10
+#define PIN_EPD_RST 38
+#define PIN_EPD_BUSY 4
+#define PIN_EPD_PWR 43    // load switch for the panel: HIGH = on
+// Battery: BAT+ over a 2:1 divider to A0 (GPIO1). GPIO39 switches the divider on only
+// while measuring, so that it uses no current during deep sleep.
+#define PIN_BATT_ADC 1
+#define PIN_BATT_ADC_EN 39
+#define BATT_DIVIDER 2.0f  // (R top + R bottom) / R bottom of the divider
+#define BATT_SCALE 1.0f    // correct here if the value differs from a multimeter
 #else
 #error "No board selected. Use one of the environments in platformio.ini."
 #endif

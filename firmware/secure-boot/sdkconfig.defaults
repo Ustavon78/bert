@@ -1,0 +1,11 @@
+# Secure Boot v2 for the release build (ESP-IDF with Arduino as a component).
+# PlatformIO + Arduino cannot enable Secure Boot (see README.md).
+#
+# The signing key must stay outside the repository. Use an absolute path.
+CONFIG_SECURE_BOOT=y
+CONFIG_SECURE_BOOT_V2_ENABLED=y
+CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=y
+CONFIG_SECURE_BOOT_SIGNING_KEY="/path/outside/the/repository/secure-boot-key.pem"
+
+# Keep the rescue path open. Do not disable the ROM download mode.
+CONFIG_SECURE_BOOT_ALLOW_JTAG=n

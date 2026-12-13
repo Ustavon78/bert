@@ -7,6 +7,7 @@ Overview:
     GET    /status                         overview: scraper, days, devices, settings
     POST   /refresh, GET /refresh          run scraper + renderer now / state of that run
     GET    /scrapes                        history of scraper runs
+    GET    /logs                           event log (admin actions, setup, errors)
 
     GET    /devices                        all devices with computed status
     POST   /devices                        create a device (token is shown only once)
@@ -14,6 +15,7 @@ Overview:
     DELETE /devices/{id}                   delete a device
     POST   /devices/{id}/rotate-token      new token (the old one stops working)
     POST   /devices/{id}/clear-error       forget the last reported error
+    POST   /devices/{id}/ack-setup         confirm that the setup was done on purpose
     GET    /devices/{id}/preview.png       image the display should show
 
     GET    /firmware                       firmware files
@@ -50,7 +52,9 @@ import add_device
 import config  # noqa: F401  (loads the .env)
 from admin_auth import admin_auth
 from db import DEVICE_MODES, days, device_is_active, devices, engine, lessons, scrapes, teachers, wake_schedules
+from events import RETENTION_DAYS, record_event, recent as recent_events
 from firmware_files import FIRMWARE_DIR, FILE_RE, VERSION_RE, firmware_file, firmware_info, firmware_path, list_firmware
+from firmware_signature import inspect_firmware, key_fingerprint, require_signed
 from schooldays import display_day
 from wake_schedule import JITTER_SECONDS, MIN_GAP_SECONDS, OTA_WINDOW, jitter_for, load_entries, next_wake
 
@@ -68,8 +72,9 @@ WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(admin_auth)])
 
 
-def audit(user: str, text: str) -> None:
+def audit(user: str, text: str, kind: str = "admin") -> None:
     log.info("ADMIN %s: %s", user, text)
+    record_event(kind, text, user=user)
 
 
 # --------------------------------------------------------------------------
@@ -104,6 +109,9 @@ def device_dict(d, now: datetime, entries) -> dict:
         },
         "sleep_seconds": d.sleep_seconds,
         "last_error": d.last_error, "last_error_at": d.last_error_at,
+        "security": {"secure_boot": d.secure_boot, "flash_encryption": d.flash_encryption},
+        "setup_code": d.setup_code,
+        "setup_used_at": d.setup_used_at,
         "created_at": d.created_at,
     }
 
@@ -121,9 +129,11 @@ def one_device(device_id: str) -> dict:
         return device_dict(d, datetime.now(), load_entries(conn))
 
 
-def provisioning(device_id: str, token: str) -> list[str]:
+def provisioning(device_id: str, token: str, setup_code: str | None = None) -> list[str]:
     """Console lines for the serial setup of the display (WiFi is entered separately)."""
     lines = [f"set id {device_id}", f"set token {token}"]
+    if setup_code:
+        lines.append(f"set setupcode {setup_code}")
     if PUBLIC_URL:
         lines.insert(0, f"set server {PUBLIC_URL}")
     ca_file = Path(os.getenv("CA_B64_FILE", "certs/public/ca.b64"))
@@ -161,10 +171,11 @@ def create_device(body: DeviceCreate, user: str = Depends(admin_auth)):
     room = body.room.strip()
     if not room:
         raise HTTPException(status_code=422, detail="Room must not be empty")
-    device_id, token = add_device.create_device(room, (body.name or "").strip() or None)
+    device_id, token, setup_code = add_device.create_device(room, (body.name or "").strip() or None)
     audit(user, f"created device {device_id} for room {room}")
-    return {"device": one_device(device_id), "token": token, "console_commands": provisioning(device_id, token),
-            "note": "The token is shown only once."}
+    return {"device": one_device(device_id), "token": token, "setup_code": setup_code,
+            "console_commands": provisioning(device_id, token, setup_code),
+            "note": "The token and the setup code are shown only once."}
 
 
 @router.patch("/devices/{device_id}")
@@ -200,8 +211,10 @@ def rotate_token(device_id: str, user: str = Depends(admin_auth)):
     token = add_device.rotate_token(device_id)
     if token is None:
         raise HTTPException(status_code=404, detail="Device not found")
+    with engine.connect() as conn:
+        setup_code = get_device_or_404(conn, device_id).setup_code
     audit(user, f"rotated the token of device {device_id}")
-    return {"token": token, "console_commands": provisioning(device_id, token),
+    return {"token": token, "console_commands": provisioning(device_id, token, setup_code),
             "note": "The token is shown only once. The display must get it again over the serial console."}
 
 
@@ -210,6 +223,17 @@ def clear_error(device_id: str, user: str = Depends(admin_auth)):
     with engine.begin() as conn:
         get_device_or_404(conn, device_id)
         conn.execute(update(devices).where(devices.c.id == device_id).values(last_error=None, last_error_at=None))
+    audit(user, f"cleared the error of device {device_id}")
+    return one_device(device_id)
+
+
+@router.post("/devices/{device_id}/ack-setup")
+def ack_setup(device_id: str, user: str = Depends(admin_auth)):
+    """Confirm that a reported setup (console or setup WLAN) was done on purpose."""
+    with engine.begin() as conn:
+        get_device_or_404(conn, device_id)
+        conn.execute(update(devices).where(devices.c.id == device_id).values(setup_used_at=None))
+    audit(user, f"acknowledged the setup of device {device_id}")
     return one_device(device_id)
 
 
@@ -242,7 +266,12 @@ def get_firmware_files():
     for f in files:
         f["devices_running"] = [d.id for d in rows if d.reported_fw == f["version"] and d.board in (None, f["board"])]
         f["devices_wanted"] = [d.id for d in rows if d.desired_fw == f["version"] and d.board in (None, f["board"])]
-    return {"directory": str(FIRMWARE_DIR), "files": files}
+        path = firmware_file(f["board"], f["version"])
+        f["signature"] = inspect_firmware(path) if path else {"state": "error", "detail": "File is missing"}
+    return {
+        "directory": str(FIRMWARE_DIR), "files": files,
+        "signing": {"key_configured": require_signed(), "key_fingerprint": key_fingerprint()},
+    }
 
 
 @router.post("/firmware", status_code=201)
@@ -261,10 +290,14 @@ async def upload_firmware(board: str = Form(...), version: str = Form(...), over
     FIRMWARE_DIR.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.write_bytes(data)
+    signature = inspect_firmware(temporary)
+    if require_signed() and signature["state"] != "valid":
+        temporary.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=f"Firmware rejected: {signature['detail']}")
     temporary.replace(path)
     size, digest = firmware_info(path)
-    audit(user, f"uploaded firmware {path.name} ({size} bytes)")
-    return {"board": board, "version": version, "size": size, "sha256": digest}
+    audit(user, f"uploaded firmware {path.name} ({size} bytes, signature: {signature['state']})", kind="firmware")
+    return {"board": board, "version": version, "size": size, "sha256": digest, "signature": signature}
 
 
 @router.delete("/firmware/{board}/{version}")
@@ -279,7 +312,7 @@ def delete_firmware(board: str, version: str, user: str = Depends(admin_auth)):
     if wanted_by:
         raise HTTPException(status_code=409, detail=f"Still requested by devices: {', '.join(wanted_by)}")
     path.unlink()
-    audit(user, f"deleted firmware {path.name}")
+    audit(user, f"deleted firmware {path.name}", kind="firmware")
     return {"deleted": path.name}
 
 
@@ -312,7 +345,7 @@ def assign_firmware(body: FirmwareAssign, user: str = Depends(admin_auth)):
                          .values(desired_fw=body.version, ota_force=body.force, ota_after=body.after))
             results.append({"id": d.id, "ok": True, "message": "Update requested"})
     audit(user, f"firmware assign: version={body.version} clear={body.clear} force={body.force} "
-                f"devices={body.device_ids or 'all'}")
+                f"devices={body.device_ids or 'all'}", kind="firmware")
     return {"results": results}
 
 
@@ -515,6 +548,19 @@ def list_scrapes(limit: int = Query(30, ge=1, le=200)):
              "message": r.message} for r in rows]
 
 
+@router.get("/logs")
+def list_logs(limit: int = Query(100, ge=1, le=500), before_id: int | None = Query(None, ge=1),
+              kind: str | None = Query(None, max_length=30), level: str | None = Query(None, max_length=10),
+              device_id: str | None = Query(None, max_length=12)):
+    """Event log for the admin page, newest first."""
+    entries = recent_events(limit=limit, before_id=before_id, kind=kind, level=level, device_id=device_id)
+    return {
+        "entries": entries,
+        "next_before_id": entries[-1]["id"] if entries else None,
+        "retention_days": RETENTION_DAYS,
+    }
+
+
 @router.get("/status")
 def status():
     now = datetime.now()
@@ -536,6 +582,9 @@ def status():
         "battery_low": sum(bool(d["battery_low"]) for d in devs),
         "with_error": sum(bool(d["last_error"]) for d in devs),
         "update_pending": sum(d["firmware"]["update_pending"] for d in devs),
+        "setup_open": sum(bool(d["setup_used_at"]) for d in devs),
+        "secure_boot": sum(d["security"]["secure_boot"] is True for d in devs),
+        "flash_encryption": sum(d["security"]["flash_encryption"] is True for d in devs),
     }
     with _refresh_lock:
         refresh = dict(_refresh_state)
@@ -551,5 +600,7 @@ def status():
         "devices": counts,
         "refresh": refresh,
         "settings": {"battery_low_mv": BATTERY_LOW_MV, "overdue_grace_seconds": OVERDUE_GRACE_SECONDS,
-                     "device_modes": list(DEVICE_MODES)},
+                     "device_modes": list(DEVICE_MODES),
+                     "firmware_signing": {"key_configured": require_signed(),
+                                          "key_fingerprint": key_fingerprint()}},
     }

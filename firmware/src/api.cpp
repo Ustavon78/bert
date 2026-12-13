@@ -4,7 +4,10 @@
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <WiFi.h>
+#include <esp_flash_encrypt.h>
+#include <esp_secure_boot.h>
 
+#include "battery.h"
 #include "config.h"
 #include "net.h"
 #include "ota.h"
@@ -31,8 +34,14 @@ CheckinResult checkin(const Settings &s, const String &currentHash) {
   JsonDocument body;
   body["hash"] = currentHash;
   body["fw"] = FW_VERSION;
-  body["rssi"] = WiFi.RSSI();  // no battery value yet (sensor differs per board)
+  body["rssi"] = WiFi.RSSI();
+  int battery = batteryMillivolts();
+  if (battery > 0) body["batt_mv"] = battery;  // boards without a measurement send nothing
   body["board"] = BOARD_NAME;
+  body["sb"] = esp_secure_boot_enabled();      // for the admin page: device is hardened
+  body["fe"] = esp_flash_encryption_enabled();
+  bool setupUsed = setupPending();             // settings changed on the device
+  if (setupUsed) body["setup"] = true;
   String lastError = otaLastError();
   if (lastError.length()) body["err"] = lastError;
   String payload;
@@ -66,7 +75,8 @@ CheckinResult checkin(const Settings &s, const String &currentHash) {
   result.sha256 = answer["sha256"] | "";
   result.size = answer["size"] | 0;
   result.ok = true;
-  if (lastError.length()) otaClearError();  // the server has received it
+  if (lastError.length()) otaClearError();   // the server has received it
+  if (setupUsed) clearSetupPending();        // the admin page has been notified
   return result;
 }
 
