@@ -13,11 +13,21 @@ this key. Without the file, uploads are accepted but marked
 ## Create the key pair (once, offline)
 
 ```bash
-espsecure.py generate_signing_key --version 2 secure-boot-key.pem
-espsecure.py extract_public_key --version 2 \
+mkdir -p ~/bert-keys && cd ~/bert-keys
+
+espsecure generate-signing-key --version 2 --scheme rsa3072 secure-boot-key.pem
+espsecure extract-public-key --version 2 \
     --keyfile secure-boot-key.pem \
     secure-boot-key.pub.pem
+chmod 600 secure-boot-key.pem
 ```
+
+`--scheme rsa3072` macht die Schlüsselart fest. Ohne die Angabe entscheidet
+die esptool-Version, welche Art Schlüssel entsteht. Ältere esptool-Versionen
+bis 5.6 kennen nur `espsecure.py` mit Unterstrichen im Befehl.
+
+Prüfen: `openssl pkey -in secure-boot-key.pem -noout -text | head -3` muss
+`Private-Key: (3072 bit)` zeigen.
 
 - `secure-boot-key.pem` is the private key. **Never** copy it here, to the Pi,
   to GitHub or into a build. Keep two offline copies (safe + second place).

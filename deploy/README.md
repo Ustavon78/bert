@@ -34,19 +34,48 @@ not offered over plain HTTP.
 
 ## Adding a display
 
-On the admin page, or `./epaper add-device ROOM`. A display needs its WiFi, the server address, the
-CA certificate, its id and its token. They are typed into the serial console of the display (press
-reset, then type within 3 seconds); the commands are shown when the display is created:
+The display does not need a laptop or a cable. Everything travels in a QR code on a label.
+
+1. **WLAN einmal eintragen.** Admin page → „Einrichtung“ → WLAN 1 (name and password).
+   WLAN 2 is optional, so a display keeps working when the school changes its WLAN.
+2. **Etikett drucken.** „Geräte“ → „Gerät anlegen“ → room → the label appears. Print it.
+   The QR code carries the WLAN, the server address, the CA fingerprint and a one-time code.
+3. **Strom an.** A display without settings opens its own WLAN `bert-<id>` for 10 minutes.
+   The first time this network is open. Later the setup code from the label protects it.
+   The open network only hands over the data; without the one-time code from the label a device
+   cannot be added. It ends after 10 minutes and never opens by itself again.
+4. **QR scannen.** Connect the phone to `bert-<id>`, then scan the label with the normal camera
+   app. The page of the display opens and takes over WLAN, server and code. Check it, save.
+   The display restarts, joins the school WLAN and downloads the CA (checked against the
+   fingerprint from the label).
+5. **Bestätigen.** The display sends its one-time code and appears under „Wartet auf
+   Bestätigung“ with a pair code. Compare it with the label and confirm. Only then the display
+   gets its image.
+
+Three short presses on BOOT open the setup WLAN at any time. After six wake-ups in a row that
+fail, it opens by itself for 15 minutes. A wrong WLAN, a new router or a wrong server address
+therefore never locks a display out.
+
+### Without the QR code
+
+The serial console still works. Reset the display and type within 10 seconds (`help` shows all
+commands). The same values, one line each:
 
 ```
 set ssid <WiFi name>
 set pass <WiFi password>
+set ssid2 <second WiFi, optional>
+set pass2 <password of the second WiFi>
 set server https://<ip>
+set server2 <second server address, optional>
 set ca <content of certs/public/ca.b64>
 set id <id>
 set token <token>
 start
 ```
+
+The ID and the token come from the server. `./epaper add-device ROOM` prints them, or the
+admin page under „Token erneuern“. The code from the label is not needed then.
 
 ## Daily use
 
@@ -55,7 +84,10 @@ start
 | `./epaper status` | containers, server answer, latest backup, disk space |
 | `./epaper logs [api\|worker\|web\|db\|backup]` | follow the logs |
 | `./epaper update` | backup, `git pull`, rebuild, restart (database migrations run automatically) |
-| `./epaper backup` / `restore FILE` | database backup now / restore |
+| `./epaper backup` / `restore FILE` | database backup now / restore it |
+| `./epaper backup-sync` | copy all backups to the USB stick now |
+| `./epaper backup-target DIR` | use a USB stick as the second backup location |
+| `./epaper rescue-export` / `rescue-import FILE` | encrypted copy of the secrets and the CA / restore them |
 | `./epaper devices list` | displays, firmware, last contact |
 | `./epaper firmware-add FILE BOARD VERSION` | make a firmware file available, then `./epaper devices fw all VERSION` |
 | `./epaper teachers-import FILE.csv` | teacher names (`abbreviation;name`) |
@@ -75,6 +107,58 @@ After a power failure everything starts again by itself (`restart: unless-stoppe
   the CA stays the same, so the displays keep working.
 - The certificates are valid from 2020 to 2060 on purpose: a display has no reliable clock and would
   reject a certificate that starts "today". Only Bert trusts this CA.
+
+## Backups
+
+Every night at 03:00 the `backup` container writes `backups/epaper-YYYY-MM-DD_HHMM.sql.gz`
+and keeps the last 14 days. `./epaper backup` does the same by hand. Each dump is checked with
+`gzip -t` and must not be almost empty, so a broken dump fails loudly instead of silently.
+
+### Second copy on a USB stick
+
+The SD card and the Pi can fail together. A second copy on a USB stick is cheap and safe.
+
+- During `./install.sh`: answer the question "Folder on the USB stick".
+- Later, without a new installation: `./epaper backup-target /media/USER/STICK/bert`.
+
+The folder gets the marker file `.bert-backup-target`. Without that marker `./epaper backup-sync`
+refuses to copy, because an empty mount point would quietly fill the SD card instead.
+`install.sh` can also install a systemd timer that copies the backups every night at 03:30
+(`systemctl list-timers bert-backup-sync.timer`). By hand: `./epaper backup-sync`.
+Old copies on the stick are deleted after 21 days.
+
+### Secrets and the CA
+
+`./epaper rescue-export` writes `backups/bert-rescue-<date>.tar.gz.enc` with `.env`, `.env.db`,
+`certs/` (including the CA key) and `firmware/keys/`. You choose a passphrase. The file is
+encrypted with AES-256 and read back once, so a broken file is found now and not in an emergency.
+Keep it away from the Pi: whoever has the passphrase has the server.
+
+The CA key is the one thing that cannot be rebuilt. Without it, every display needs a new setup.
+
+## Disaster: new Pi
+
+1. Install the same Bert version on the new Pi: `git clone <repo> bert && cd bert && ./install.sh`.
+   Do **not** use `sudo`: the files must belong to your user, otherwise the nightly copy cannot
+   read `.env`. The script asks for sudo itself where it needs it.
+   Use the same IP address if possible (a DHCP reservation keeps it).
+2. `./epaper rescue-import /path/bert-rescue-<date>.tar.gz.enc` copies `certs/` into place.
+   It does not overwrite `.env`: the new installation has its own database password.
+3. `./epaper certs --ip <new IP>` creates a new server certificate from the **old** CA, so the
+   displays keep trusting the server. Do not add `--new-ca`.
+4. `./epaper restore /path/epaper-<date>.sql.gz` brings back devices, rooms, schedule and teacher
+   names. The command saves the current database first. The **admin password is not in the dump**:
+   it lives in `.env`. The new installation has a new password, printed at the end of `install.sh`.
+   Write it down, or set one with `./epaper admin-password`.
+5. Check `./epaper status` and the admin page. The worker draws all displays at its next run
+   (up to 5 minutes).
+
+Not in the database: the rendered images and the firmware files. The worker draws the images
+again. Put the `.bin` files back with `./epaper firmware-add FILE BOARD VERSION`, or upload
+them in the admin page, before you assign an update.
+
+If the old CA is lost, `./epaper certs --new-ca` is the only way. Then set up every display
+again (`set ca ...` on the serial console or the setup page).
 
 ## Firmware signing
 

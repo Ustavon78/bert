@@ -37,6 +37,48 @@ void displayShow(const uint8_t *blackPlane, const uint8_t *redPlane) {
 #endif
 }
 
+// Text on the panel during the setup. The panel needs no image buffer for this: it is drawn
+// page by page, so it also works before the image buffer is allocated.
+void displayMessage(const String &title, const String &line1, const String &line2,
+                    const String &line3) {
+#if !SETUP_SCREEN
+  (void)title; (void)line1; (void)line2; (void)line3;
+  return;
+#else
+#if PIN_EPD_PWR >= 0
+  pinMode(PIN_EPD_PWR, OUTPUT);
+  digitalWrite(PIN_EPD_PWR, HIGH);
+  delay(100);
+#endif
+  SPI.end();
+  SPI.begin(PIN_EPD_SCK, PIN_EPD_MISO, PIN_EPD_MOSI, PIN_EPD_CS);
+  display.init(0, false, 2, false);
+  display.setFullWindow();
+  display.firstPage();
+  do {
+    display.fillScreen(GxEPD_WHITE);
+    display.setTextColor(GxEPD_BLACK);
+    display.setTextSize(2);
+    display.setCursor(24, 40);
+    display.print(title);
+    display.setTextSize(4);
+    display.setCursor(24, 120);
+    display.print(line1);
+    display.setTextSize(3);
+    display.setCursor(24, 200);
+    display.print(line2);
+    display.setTextSize(2);
+    display.setCursor(24, 270);
+    display.print(line3);
+  } while (display.nextPage());
+  display.hibernate();
+#if PIN_EPD_PWR >= 0
+  digitalWrite(PIN_EPD_PWR, LOW);
+  pinMode(PIN_EPD_PWR, INPUT);
+#endif
+#endif
+}
+
 void displayTestPattern() {
   uint8_t *buffer = displayAllocBuffer();
   if (!buffer) {

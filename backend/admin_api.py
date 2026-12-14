@@ -10,9 +10,13 @@ Overview:
     GET    /logs                           event log (admin actions, setup, errors)
 
     GET    /devices                        all devices with computed status
-    POST   /devices                        create a device (token is shown only once)
+    POST   /devices                        create a device in state "pending"
     PATCH  /devices/{id}                   change name, room, mode, sleep time
     DELETE /devices/{id}                   delete a device
+    GET    /devices/{id}/label.svg          QR code of the setup label
+    POST   /devices/{id}/confirm           confirm a device that sent its enroll code
+    GET    /setup-profile                  school WLAN for the labels
+    PUT    /setup-profile                  change the school WLAN
     POST   /devices/{id}/rotate-token      new token (the old one stops working)
     POST   /devices/{id}/clear-error       forget the last reported error
     POST   /devices/{id}/ack-setup         confirm that the setup was done on purpose
@@ -43,15 +47,17 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, insert, select, update
 
 import add_device
 import config  # noqa: F401  (loads the .env)
+import provisioning
 from admin_auth import admin_auth
-from db import DEVICE_MODES, days, device_is_active, devices, engine, lessons, scrapes, teachers, wake_schedules
+from db import (DEVICE_MODES, STATE_ACTIVE, STATE_ENROLLED, days, device_is_active, devices, engine,
+                lessons, normalize_state, scrapes, state_is_active, teachers, wake_schedules)
 from events import RETENTION_DAYS, record_event, recent as recent_events
 from firmware_files import FIRMWARE_DIR, FILE_RE, VERSION_RE, firmware_file, firmware_info, firmware_path, list_firmware
 from firmware_signature import inspect_firmware, key_fingerprint, require_signed
@@ -81,7 +87,9 @@ def audit(user: str, text: str, kind: str = "admin") -> None:
 # Helpers
 # --------------------------------------------------------------------------
 def device_status(d, now: datetime, entries) -> str:
-    """deactivated | never_seen | ok | overdue"""
+    """pending | deactivated | never_seen | ok | overdue"""
+    if not state_is_active(d.state):
+        return "pending"
     if not device_is_active(d.mode):
         return "deactivated"
     if d.last_seen is None:
@@ -95,7 +103,7 @@ def device_status(d, now: datetime, entries) -> str:
 def device_dict(d, now: datetime, entries) -> dict:
     return {
         "id": d.id, "name": d.name, "room": d.room, "board": d.board,
-        "mode": d.mode, "active": device_is_active(d.mode),
+        "mode": d.mode, "active": device_is_active(d.mode) and state_is_active(d.state),
         "status": device_status(d, now, entries),
         "last_seen": d.last_seen, "rssi": d.rssi, "batt_mv": d.batt_mv,
         "battery_low": None if d.batt_mv is None else d.batt_mv < BATTERY_LOW_MV,
@@ -108,6 +116,10 @@ def device_dict(d, now: datetime, entries) -> dict:
             "desired_hash": d.desired_hash, "reported_hash": d.reported_hash,
         },
         "sleep_seconds": d.sleep_seconds,
+        "state": normalize_state(d.state),
+        "pair_code": d.pair_code,
+        "enroll_code": d.enroll_code,
+        "enrolled_at": d.enrolled_at,
         "last_error": d.last_error, "last_error_at": d.last_error_at,
         "security": {"secure_boot": d.secure_boot, "flash_encryption": d.flash_encryption},
         "setup_code": d.setup_code,
@@ -129,16 +141,15 @@ def one_device(device_id: str) -> dict:
         return device_dict(d, datetime.now(), load_entries(conn))
 
 
-def provisioning(device_id: str, token: str, setup_code: str | None = None) -> list[str]:
+def console_commands(device_id: str, token: str, setup_code: str | None = None) -> list[str]:
     """Console lines for the serial setup of the display (WiFi is entered separately)."""
     lines = [f"set id {device_id}", f"set token {token}"]
     if setup_code:
         lines.append(f"set setupcode {setup_code}")
     if PUBLIC_URL:
         lines.insert(0, f"set server {PUBLIC_URL}")
-    ca_file = Path(os.getenv("CA_B64_FILE", "certs/public/ca.b64"))
-    if PUBLIC_URL.startswith("https://") and ca_file.is_file():
-        lines.insert(1, f"set ca {ca_file.read_text().strip()}")  # needed for HTTPS
+    if PUBLIC_URL.startswith("https://") and provisioning.ca_text():
+        lines.insert(1, f"set ca {provisioning.ca_text()}")  # needed for HTTPS
     return lines
 
 
@@ -171,11 +182,88 @@ def create_device(body: DeviceCreate, user: str = Depends(admin_auth)):
     room = body.room.strip()
     if not room:
         raise HTTPException(status_code=422, detail="Room must not be empty")
-    device_id, token, setup_code = add_device.create_device(room, (body.name or "").strip() or None)
-    audit(user, f"created device {device_id} for room {room}")
-    return {"device": one_device(device_id), "token": token, "setup_code": setup_code,
-            "console_commands": provisioning(device_id, token, setup_code),
-            "note": "The token and the setup code are shown only once."}
+    created = add_device.create_device(room, (body.name or "").strip() or None)
+    audit(user, f"created device {created['id']} for room {room}")
+    with engine.connect() as conn:
+        device = get_device_or_404(conn, created["id"])
+        qr = provisioning.qr_text(device)
+    profile = provisioning.load_profile()
+    return {
+        "device": one_device(created["id"]),
+        "setup": {
+            "ap_ssid": f"bert-{created['id']}",
+            "setup_code": created["setup_code"],
+            "enroll_code": created["enroll_code"],
+            "pair_code": created["pair_code"],
+            "qr_text": qr,
+            "label_url": f"/api/admin/devices/{created['id']}/label.svg",
+            "profile_ready": bool(profile["ssid"]),
+            "public_url": PUBLIC_URL,
+        },
+        "note": "Print the label, scan it with the phone during the setup, then confirm the device.",
+    }
+
+
+@router.get("/devices/{device_id}/label.svg")
+def device_label(device_id: str):
+    """The QR code of the setup label, as SVG (prints sharply, no image library needed)."""
+    with engine.connect() as conn:
+        device = get_device_or_404(conn, device_id)
+    svg = provisioning.qr_svg(provisioning.qr_text(device))
+    return Response(svg, media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-store", "Content-Disposition": "inline"})
+
+
+@router.post("/devices/{device_id}/confirm")
+def confirm_device(device_id: str, user: str = Depends(admin_auth)):
+    """Confirm a device that sent its enroll code. Only then it works normally.
+
+    A device that has not enrolled yet cannot be confirmed: it has no token, and its code would
+    be used up. Such a device must enroll first.
+    """
+    with engine.begin() as conn:
+        device = get_device_or_404(conn, device_id)
+        state = normalize_state(device.state)
+        if state == STATE_ACTIVE:
+            return one_device(device_id)
+        if state != STATE_ENROLLED:
+            raise HTTPException(status_code=409,
+                                detail="The device has not sent its setup code yet")
+        conn.execute(update(devices).where(devices.c.id == device_id)
+                     .values(state=STATE_ACTIVE, enroll_code=None))
+    audit(user, f"confirmed device {device_id} (pair code {device.pair_code or '-'})")
+    return one_device(device_id)
+
+
+class SetupProfileIn(BaseModel):
+    ssid: str = Field("", max_length=32)
+    password: str = Field("", max_length=63)
+    ssid2: str = Field("", max_length=32)
+    password2: str = Field("", max_length=63)
+
+
+@router.get("/setup-profile")
+def get_setup_profile():
+    """The school WLAN that goes into the QR code of a new label."""
+    profile = provisioning.load_profile()
+    return {"profile": profile, "ca_pin": provisioning.ca_pin(), "public_url": PUBLIC_URL,
+            "has_ca": bool(provisioning.ca_text())}
+
+
+@router.put("/setup-profile")
+def put_setup_profile(body: SetupProfileIn, user: str = Depends(admin_auth)):
+    values = {key: value.strip() for key, value in body.model_dump().items()}
+    for slot in ("", "2"):
+        ssid, password = values[f"ssid{slot}"], values[f"password{slot}"]
+        if password and not ssid:
+            raise HTTPException(status_code=422, detail=f"WLAN {slot or 1}: a name is required for the password")
+        if password and not 8 <= len(password) <= 63:
+            raise HTTPException(status_code=422, detail=f"WLAN {slot or 1}: the password needs 8 to 63 characters")
+    profile = provisioning.save_profile(values["ssid"], values["password"], values["ssid2"], values["password2"])
+    # Never put the WLAN password or the CA pin into the log.
+    audit(user, f"changed the setup WLAN: slot 1 {'set' if profile['ssid'] else 'empty'}, "
+                f"slot 2 {'set' if profile['ssid2'] else 'empty'}")
+    return {"profile": profile, "ca_pin": provisioning.ca_pin()}
 
 
 @router.patch("/devices/{device_id}")
@@ -214,7 +302,7 @@ def rotate_token(device_id: str, user: str = Depends(admin_auth)):
     with engine.connect() as conn:
         setup_code = get_device_or_404(conn, device_id).setup_code
     audit(user, f"rotated the token of device {device_id}")
-    return {"token": token, "console_commands": provisioning(device_id, token, setup_code),
+    return {"token": token, "console_commands": console_commands(device_id, token, setup_code),
             "note": "The token is shown only once. The display must get it again over the serial console."}
 
 
@@ -583,6 +671,7 @@ def status():
         "with_error": sum(bool(d["last_error"]) for d in devs),
         "update_pending": sum(d["firmware"]["update_pending"] for d in devs),
         "setup_open": sum(bool(d["setup_used_at"]) for d in devs),
+        "pending": sum(d["state"] != "active" for d in devs),
         "secure_boot": sum(d["security"]["secure_boot"] is True for d in devs),
         "flash_encryption": sum(d["security"]["flash_encryption"] is True for d in devs),
     }

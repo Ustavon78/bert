@@ -5,11 +5,27 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 cd "$ROOT"
 
+# Set by check_second_dir().
+SECOND_DIR=""
+# Copies on the USB stick older than this are deleted (the Pi keeps 14 days).
+SECOND_KEEP_DAYS="${SECOND_KEEP_DAYS:-21}"
+
 compose() {
   if docker compose version >/dev/null 2>&1; then docker compose "$@"; else docker-compose "$@"; fi
 }
 
 die() { echo "Error: $*" >&2; exit 1; }
+warn() { echo "Warning: $*" >&2; }
+
+confirm() {  # confirm "Question" [default y|N]
+  local prompt="$1" default="${2:-N}" answer
+  read -r -p "$prompt [y/N]: " answer
+  [ "${answer:-$default}" = "y" ]
+}
+
+require_install() {
+  [ -f .env ] || die "No installation in $ROOT (.env is missing). Run ./install.sh first."
+}
 
 wait_healthy() {
   echo -n "Waiting until the server answers"
@@ -25,42 +41,281 @@ wait_healthy() {
 }
 
 env_value() {  # env_value NAME: value from the .env file
+  [ -f .env ] || return 0
   sed -n "s/^$1=//p" .env | tail -n 1 | sed "s/^'//; s/'\$//"
 }
 
-cmd_backup() {
+set_env_value() {  # set_env_value NAME VALUE: replace or append a line in .env
+  local name="$1" value="$2"
+  require_install
+  awk -v n="$name" -v v="$value" '
+    $0 ~ "^" n "=" { print n "=" v; found = 1; next }
+    { print }
+    END { if (!found) print n "=" v }
+  ' .env > .env.new
+  chmod 600 .env.new
+  mv .env.new .env
+}
+
+# ---------------------------------------------------------------- second location
+second_dir() {
+  local dir
+  dir="$(env_value BACKUP_EXTRA_DIR || true)"
+  printf '%s' "${dir%/}"
+}
+
+# 0 = usable. Sets SECOND_DIR. Prints the reason when it is not usable.
+check_second_dir() {
+  SECOND_DIR="$(second_dir)"
+  if [ -z "$SECOND_DIR" ]; then
+    echo "No second backup location is set. Use:  ./epaper backup-target /media/USER/STICK/bert"
+    return 1
+  fi
+  if [ ! -d "$SECOND_DIR" ]; then
+    echo "The second location is not there: $SECOND_DIR (stick not plugged in or not mounted?)"
+    return 1
+  fi
+  if [ ! -w "$SECOND_DIR" ]; then
+    echo "The second location is not writable: $SECOND_DIR"
+    return 1
+  fi
+  if [ ! -f "$SECOND_DIR/.bert-backup-target" ]; then
+    echo "Refusing to write: $SECOND_DIR is not the Bert backup stick (the file .bert-backup-target is missing)."
+    return 1
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------- backup
+cmd_backup() {  # cmd_backup [PREFIX]: prefix "pre-restore" keeps the undo copy apart
+  local prefix="${1:-epaper}" file size
+  case "$prefix" in *[!a-z-]*) die "Invalid backup name: $prefix" ;; esac
+  require_install
   mkdir -p backups
-  local file="backups/epaper-$(date +%Y-%m-%d_%H%M%S).sql.gz"
-  compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-dump --single-transaction --routines -u root epaper' | gzip > "$file.tmp"
+  local file="backups/${prefix}-$(date +%Y-%m-%d_%H%M%S).sql.gz"
+  echo "Writing database backup..."
+  if ! compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb-dump --single-transaction --routines -u root epaper' | gzip > "$file.tmp"; then
+    rm -f "$file.tmp"
+    die "The database dump failed. Is the database running? See:  ./epaper status"
+  fi
+  if ! gzip -t "$file.tmp" 2>/dev/null; then
+    rm -f "$file.tmp"
+    die "The dump is not a valid gzip file. Nothing was saved."
+  fi
+  # Check the uncompressed size: an almost empty dump compresses to a few hundred bytes.
+  size="$(gzip -dc "$file.tmp" 2>/dev/null | wc -c | tr -d ' ' || echo 0)"
+  if [ "$size" -lt 2000 ]; then
+    rm -f "$file.tmp"
+    die "The dump is too small ($size bytes of SQL). Is the database running? See:  ./epaper status"
+  fi
+  chmod 600 "$file.tmp"
   mv "$file.tmp" "$file"
-  echo "Backup written: $file"
+  echo "Backup written: $file ($(du -h "$file" | cut -f1)), checked with gzip -t"
+
+  # A missing stick must not make the backup fail. The subshell keeps its exit inside.
+  if [ -z "$(second_dir)" ]; then
+    echo "Hint: no second backup location is set. Use:  ./epaper backup-target /media/USER/STICK/bert"
+  elif ! ( cmd_backup_sync ); then
+    warn "The backup is only on the Pi. Fix the second location before the stick is needed."
+  fi
 }
 
+cmd_backup_sync() {
+  require_install
+  check_second_dir || die "Nothing was copied to the second location."
+  local copied=0 failed=0 f name
+  local -a files=()
+  shopt -s nullglob
+  files=(backups/*.sql.gz backups/bert-rescue-*.tar.gz.enc)
+  shopt -u nullglob
+  [ "${#files[@]}" -gt 0 ] || die "There are no backups in backups/ yet. Run:  ./epaper backup"
+
+  for f in "${files[@]}"; do
+    [ -f "$f" ] || continue
+    name="$(basename "$f")"
+    if cp -f "$f" "$SECOND_DIR/$name.tmp"; then
+      mv -f "$SECOND_DIR/$name.tmp" "$SECOND_DIR/$name"
+      if [ "${name##*.}" = "gz" ] && ! gzip -t "$SECOND_DIR/$name" 2>/dev/null; then
+        echo "Copy is damaged and was removed: $name"
+        rm -f "$SECOND_DIR/$name"
+        failed=$((failed + 1))
+        continue
+      fi
+      copied=$((copied + 1))
+    else
+      echo "Could not copy: $name"
+      failed=$((failed + 1))
+    fi
+  done
+
+  # Old copies on the stick. The Pi itself keeps its newer ones.
+  find "$SECOND_DIR" -maxdepth 1 -name '*.sql.gz' -mtime +"$SECOND_KEEP_DAYS" -delete 2>/dev/null || true
+  date '+%Y-%m-%d %H:%M:%S' > "$SECOND_DIR/.last-sync" 2>/dev/null || true
+  sync
+  echo "Second copy: $copied file(s) in $SECOND_DIR"
+  [ "$failed" -eq 0 ] || die "$failed file(s) could not be copied."
+}
+
+cmd_backup_target() {  # cmd_backup_target DIRECTORY
+  local dir="${1:-}" mnt
+  [ -n "$dir" ] || die "Usage:  ./epaper backup-target /media/USER/STICK/bert"
+  case "$dir" in
+    /*) ;;
+    *) die "Please give the full path, for example /media/USER/STICK/bert" ;;
+  esac
+  case "$dir" in *\'*) die "The path must not contain a single quote." ;; esac
+  dir="${dir%/}"
+  require_install
+  mkdir -p "$dir" || die "Cannot create $dir. Is the stick plugged in?"
+  [ -w "$dir" ] || die "$dir is not writable."
+  mnt="$(findmnt -no TARGET -T "$dir" 2>/dev/null || true)"
+  if [ -z "$mnt" ] || [ "$mnt" = "/" ]; then
+    echo "Warning: $dir is on the SD card (/), not on a separate USB stick."
+    confirm "Use it anyway?" || die "Cancelled. Nothing was changed."
+  fi
+  date '+%Y-%m-%d %H:%M:%S' > "$dir/.bert-backup-target"
+  set_env_value BACKUP_EXTRA_DIR "'$dir'"
+  echo "Second backup location set: $dir"
+  echo "The file .bert-backup-target prevents silent copies to the SD card when the stick is missing."
+  ( cmd_backup_sync ) || warn "The first copy failed. Check the stick."
+}
+
+# ---------------------------------------------------------------- restore
 cmd_restore() {
-  local file="${1:-}"
-  [ -f "$file" ] || die "Usage: ./epaper restore backups/FILE.sql.gz"
-  read -r -p "The current database will be replaced by '$file'. Continue? [y/N]: " answer
-  [ "${answer:-N}" = "y" ] || die "Cancelled."
-  compose stop api worker web
-  compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -u root -e "DROP DATABASE epaper; CREATE DATABASE epaper CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL ON epaper.* TO \"epaper\"@\"%\";"'
-  gunzip -c "$file" | compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -u root epaper'
-  compose start api worker web
+  local file="${1:-}" safety
+  require_install
+  [ -f "$file" ] || die "Usage:  ./epaper restore backups/FILE.sql.gz"
+  gzip -t "$file" 2>/dev/null || die "$file is not a valid gzip file. The copy is damaged."
+  echo "Backup:      $file ($(du -h "$file" | cut -f1))"
+  echo "It replaces the current database of this installation."
+  confirm "Continue?" || die "Cancelled. Nothing was changed."
+
+  echo "Saving the current database first, so this step can be undone..."
+  cmd_backup pre-restore
+  safety="$(ls -1t backups/pre-restore-*.sql.gz 2>/dev/null | head -n 1 || true)"
+  echo "Current state saved as: $safety"
+
+  compose stop api worker web backup
+  echo "Dropping and recreating the database..."
+  if ! compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -u root -e "DROP DATABASE epaper; CREATE DATABASE epaper CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL ON epaper.* TO \"epaper\"@\"%\";"'; then
+    echo "Starting the services again..."
+    compose start api worker web backup
+    die "The database could not be recreated. Nothing was restored.
+       The state before the restore is in: $safety"
+  fi
+  if ! gunzip -c "$file" | compose exec -T db sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -u root epaper'; then
+    echo "Starting the services again..."
+    compose start api worker web backup
+    die "The restore failed. The database may be empty.
+       The state before the restore is in: $safety
+       Run again:  ./epaper restore $safety"
+  fi
+  echo "Starting the services..."
+  compose start api worker web backup
   wait_healthy
+  echo "Restored. The worker draws the displays again at its next run."
 }
 
+# ---------------------------------------------------------------- rescue files
+cmd_rescue_export() {  # cmd_rescue_export [FILE]
+  local out="${1:-backups/bert-rescue-$(date +%Y-%m-%d_%H%M%S).tar.gz.enc}" pass tmp
+  local -a items=(.env)
+  require_install
+  [ -f .env.db ] && items+=(.env.db) || warn ".env.db is missing. The database passwords are not in the rescue file."
+  items+=(certs)
+  [ -f certs/ca/ca.key ] || warn "certs/ca/ca.key is missing. After a restore the displays would not trust the server."
+  if [ -d firmware/keys ]; then items+=(firmware/keys); fi
+
+  read -r -s -p "Passphrase for the rescue file (8 or more characters): " pass; echo
+  [ "${#pass}" -ge 8 ] || die "The passphrase is too short. Nothing was written."
+  mkdir -p backups
+  tmp="$(mktemp)"
+  if ! tar -czf "$tmp" -- "${items[@]}"; then
+    rm -f "$tmp"
+    die "Could not pack .env, .env.db and certs/. Nothing was written."
+  fi
+  if ! printf '%s' "$pass" | openssl enc -aes-256-cbc -pbkdf2 -salt -pass stdin -in "$tmp" -out "$out"; then
+    rm -f "$tmp"
+    die "Could not encrypt the file."
+  fi
+  rm -f "$tmp"
+  chmod 600 "$out"
+  if ! printf '%s' "$pass" | openssl enc -d -aes-256-cbc -pbkdf2 -pass stdin -in "$out" | tar -tzf - >/dev/null; then
+    die "The rescue file cannot be read back. Do not trust it."
+  fi
+  unset pass
+  echo "Rescue file: $out ($(du -h "$out" | cut -f1)), checked by reading it back."
+  echo "It contains .env, .env.db, certs/ and firmware/keys/."
+  echo "Keep it away from the server: without the passphrase it is useless, with it, it is the server."
+  ( cmd_backup_sync ) || warn "The file is not on the stick yet:  ./epaper backup-sync"
+}
+
+cmd_rescue_import() {  # cmd_rescue_import FILE
+  local file="${1:-}" pass dir
+  require_install
+  [ -f "$file" ] || die "Usage:  ./epaper rescue-import backups/bert-rescue-....tar.gz.enc"
+  read -r -s -p "Passphrase: " pass; echo
+  dir="rescue-import-$(date +%Y-%m-%d_%H%M%S)"
+  mkdir -p "$dir"
+  if ! printf '%s' "$pass" | openssl enc -d -aes-256-cbc -pbkdf2 -pass stdin -in "$file" | tar -xzf - -C "$dir"; then
+    rm -rf "$dir"
+    die "Wrong passphrase or damaged file. Nothing was changed."
+  fi
+  unset pass
+  echo "Unpacked:"
+  ( cd "$dir" && find . -maxdepth 2 -type f | sed 's/^/  /' )
+  echo
+  echo "Only certs/ is copied into place by this command. The .env in the archive holds the"
+  echo "old passwords: copy it by hand, and only when no database dump is restored."
+  confirm "Copy certs/ into $ROOT now?" || { echo "Nothing copied. The files are in $dir"; return 0; }
+  mv certs "certs-before-rescue-$(date +%Y-%m-%d_%H%M%S)"
+  cp -a "$dir/certs" certs
+  compose up -d --force-recreate web api
+  echo "certs/ replaced. Create the server certificate for this machine:  ./epaper certs --ip ADDRESS"
+  rm -rf "$dir"
+}
+
+# ---------------------------------------------------------------- update
 cmd_update() {
+  require_install
   cmd_backup
   if [ -d .git ]; then
+    git config core.fileMode false   # chmod +x must not look like a local change
+    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+      echo "These files were changed locally. They block the update:"
+      git status --short --untracked-files=no
+      confirm "Discard these local changes and update?" || die "Cancelled. Your changes are unchanged."
+      git checkout -- .
+    fi
     git pull --ff-only
+    # The executable bit is often lost when the files come from a zip or a copy.
+    chmod +x epaper install.sh deploy/backup-loop.sh 2>/dev/null || true
   else
     echo "This folder is not a git checkout. Copy the new files over it first."
   fi
+  if [ -f .env.example ]; then
+    local key
+    while IFS='=' read -r key _; do
+      case "$key" in ''|\#*) continue ;; esac
+      grep -q "^$key=" .env || echo "New setting in .env.example, not in your .env: $key"
+    done < .env.example
+  fi
+  # Continue in the new version of this script. Bash reads a script while it runs; if git just
+  # replaced the file, the rest of the old text may be wrong. A fresh process reads it from the top.
+  if [ -x "$ROOT/epaper" ]; then
+    exec "$ROOT/epaper" __update-rest
+  fi
+  exec bash "$ROOT/epaper" __update-rest
+}
+
+cmd_update_rest() {
   compose build
   compose up -d
   wait_healthy
   echo "Updated. The database migrations ran when the API started."
 }
 
+# ---------------------------------------------------------------- certificates and admin
 cmd_certs() {
   [ "$#" -gt 0 ] || die "Usage: ./epaper certs --ip ADDRESS [--host NAME]   (add --new-ca to replace the CA)"
   mkdir -p certs/ca certs/public certs/server   # as this user, not as root through Docker
@@ -73,7 +328,7 @@ cmd_admin_password() {
   local credentials password hash
   credentials="$(compose run --rm --no-deps -T api python admin_passwd.py --generate)"
   password="$(printf '%s\n' "$credentials" | sed -n 's/^ADMIN_PASSWORD=//p')"
-  hash="$(printf '%s\n' "$credentials" | sed -n "s/^ADMIN_PASSWORD_HASH='\(.*\)'\$/\1/p")"
+  hash="$(printf '%s\n' "$credentials" | sed -n "s/^ADMIN_PASSWORD_HASH='\(.*\)'\$/\\1/p")"
   [ -n "$password" ] && [ -n "$hash" ] || die "Could not create the password."
   awk -v h="$hash" '/^ADMIN_PASSWORD_HASH=/{print "ADMIN_PASSWORD_HASH=\047" h "\047"; next} {print}' .env > .env.new
   chmod 600 .env.new
@@ -85,27 +340,17 @@ cmd_admin_password() {
 
 cmd_add_device() {
   [ "$#" -ge 1 ] || die "Usage: ./epaper add-device ROOM [NAME]"
-  local output id token code url
+  local output id
   output="$(compose exec -T api python add_device.py "$@")"
   id="$(printf '%s\n' "$output" | sed -n 's/^ID: *//p')"
-  token="$(printf '%s\n' "$output" | sed -n 's/^Token: *//p')"
-  code="$(printf '%s\n' "$output" | sed -n 's/^Setup code: *//p')"
-  [ -n "$id" ] && [ -n "$token" ] || die "Could not create the device: $output"
-  url="$(env_value PUBLIC_URL)"
-  echo "Device created. Type these lines into the serial console of the display"
-  echo "(open the serial monitor, press reset, and start typing within 10 seconds):"
+  [ -n "$id" ] || die "Could not create the device: $output"
+  echo "$output"
   echo
-  echo "  set ssid <WiFi name>"
-  echo "  set pass <WiFi password>"
-  echo "  set server $url"
-  [ -f certs/public/ca.b64 ] && echo "  set ca $(cat certs/public/ca.b64)"
-  echo "  set id $id"
-  echo "  set token $token"
-  [ -n "$code" ] && echo "  set setupcode $code"
-  echo "  start"
-  echo
-  echo "The token and the setup code are shown only once."
-  echo "Setup WLAN later: type 'setup-wlan' in the serial console."
+  echo "Print the label on the admin page: Geräte -> Etikett."
+  echo "Scan it with the phone while the display has its setup WLAN open, then confirm"
+  echo "the device on the admin page. The pair code must match the label."
+  echo "Without the label: 'setup-wlan' in the serial console and the values by hand"
+  echo "(see deploy/README.md, section 'Without the QR code')."
 }
 
 cmd_teachers_import() {
@@ -125,6 +370,9 @@ cmd_firmware_add() {
 cmd_db_access() {
   case "${1:-status}" in
     on)
+      if [ -f docker-compose.override.yml ] && ! grep -q '127.0.0.1:3306:3306' docker-compose.override.yml; then
+        die "docker-compose.override.yml exists and is not from this command. Edit it by hand."
+      fi
       cat > docker-compose.override.yml <<'YAML'
 # Created by './epaper db-access on'. Publishes the database on the loopback address of this
 # machine only. It is reachable through an SSH tunnel, but not from the network.
@@ -168,18 +416,41 @@ cmd_db_shell() {
   compose exec db sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -u root epaper'
 }
 
+cmd_status() {
+  compose ps
+  echo
+  local code latest
+  code="$(curl -ks -o /dev/null -w '%{http_code}' "https://127.0.0.1:8443/api/admin/status" || true)"
+  if [ "$code" = "200" ] || [ "$code" = "401" ]; then echo "Server: answers"; else echo "Server: NOT answering"; fi
+  latest="$(ls -1t backups/*.sql.gz 2>/dev/null | head -n 1 || true)"
+  echo "Latest backup: ${latest:-none}"
+  if [ -z "$(second_dir)" ]; then
+    echo "Second backup: not set (./epaper backup-target /media/USER/STICK/bert)"
+  elif check_second_dir >/dev/null 2>&1; then
+    echo "Second backup: $SECOND_DIR (last copy: $(cat "$SECOND_DIR/.last-sync" 2>/dev/null || echo never))"
+  else
+    echo "Second backup: $(second_dir)  NOT USABLE (stick missing or not mounted)"
+  fi
+  if [ -f certs/ca/ca.key ]; then echo "CA key: present"; else echo "CA key: MISSING (certs/ca/ca.key)"; fi
+  df -h / | tail -n 1 | awk '{print "Disk: " $5 " used, " $4 " free"}'
+}
+
 cmd_help() {
   cat <<'HELP'
 Bert management
 
-  ./epaper status                      state of the containers and the server
+  ./epaper status                      state of the containers, the backups and the disk
   ./epaper logs [service]              follow the logs (api, worker, web, db, backup)
   ./epaper start | stop | restart      start, stop or restart everything
   ./epaper update                      backup, get the new version, rebuild, restart
-  ./epaper backup                      create a database backup now (folder backups/)
-  ./epaper restore FILE.sql.gz         replace the database with a backup
+  ./epaper backup                      create a database backup now, copy it to the stick
+  ./epaper restore FILE.sql.gz         replace the database with a backup (safe first)
+  ./epaper backup-target DIR           use a USB stick as the second backup location
+  ./epaper backup-sync                 copy all backups to the stick now
+  ./epaper rescue-export [FILE]        encrypted copy of .env, certs/ and the public keys
+  ./epaper rescue-import FILE          restore certs/ on a new Pi
 
-  ./epaper add-device ROOM [NAME]      create a display, shows the console commands for it
+  ./epaper add-device ROOM [NAME]      create a display and print its label data
   ./epaper devices list                list displays
   ./epaper devices mode ID|all active|deactivated
   ./epaper devices fw ID|all VERSION [--force]    request a firmware update
@@ -196,22 +467,19 @@ HELP
 }
 
 case "${1:-help}" in
-  status)
-    compose ps
-    echo
-    code="$(curl -ks -o /dev/null -w '%{http_code}' "https://127.0.0.1:8443/api/admin/status" || true)"
-    if [ "$code" = "200" ] || [ "$code" = "401" ]; then echo "Server: answers"; else echo "Server: NOT answering"; fi
-    latest="$(ls -1t backups/epaper-*.sql.gz 2>/dev/null | head -n 1 || true)"
-    echo "Latest backup: ${latest:-none}"
-    df -h / | tail -n 1 | awk '{print "Disk: " $5 " used, " $4 " free"}'
-    ;;
+  status)     cmd_status ;;
   logs)       shift; compose logs -f --tail=100 "$@" ;;
   start)      compose up -d ;;
   stop)       compose stop ;;
   restart)    compose restart; wait_healthy ;;
   update)     cmd_update ;;
+  __update-rest) cmd_update_rest ;;
   backup)     cmd_backup ;;
   restore)    shift; cmd_restore "$@" ;;
+  backup-target) shift; cmd_backup_target "$@" ;;
+  backup-sync) cmd_backup_sync ;;
+  rescue-export) shift; cmd_rescue_export "$@" ;;
+  rescue-import) shift; cmd_rescue_import "$@" ;;
   add-device) shift; cmd_add_device "$@" ;;
   devices)    shift; compose exec -T api python devices_cli.py "$@" ;;
   firmware-add) shift; cmd_firmware_add "$@" ;;

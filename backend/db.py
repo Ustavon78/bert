@@ -61,6 +61,12 @@ devices = Table(
     Column("room", String(40), index=True),              # Raum, den das Display zeigt
     Column("token_hash", String(64), nullable=False),    # SHA-256 des Geräte-Tokens
     Column("mode", String(20), nullable=False, default="active"),  # active | deactivated
+    # Onboarding: pending (label printed) -> enrolled (device sent its code) -> active (admin confirmed).
+    # Devices from before the onboarding default to active.
+    Column("state", String(12), nullable=False, default="active", server_default="active", index=True),
+    Column("enroll_code", String(16)),                   # one-time code on the label
+    Column("pair_code", String(8)),                     # shown in the panel, the admin confirms with it
+    Column("enrolled_at", DateTime),                     # when the device sent its enroll code
     Column("desired_hash", String(64)),                  # Soll-Hash des Bildes (vom Renderer)
     Column("reported_hash", String(64)),                 # Hash, den das Display zuletzt meldete
     Column("desired_fw", String(20)),                    # Soll-Firmwareversion
@@ -79,6 +85,19 @@ devices = Table(
     Column("batt_mv", Integer),
     Column("rssi", Integer),
     Column("created_at", DateTime, nullable=False),
+)
+
+
+# The school WLAN that the setup label puts into the QR code. One row with id = 1.
+# Two slots, so that a device keeps working when the WLAN changes.
+setup_profile = Table(
+    "setup_profile", metadata,
+    Column("id", Integer, primary_key=True),             # always 1
+    Column("ssid", String(32)),
+    Column("password", String(63)),
+    Column("ssid2", String(32)),                         # optional second WLAN
+    Column("password2", String(63)),
+    Column("updated_at", DateTime),
 )
 
 
@@ -120,6 +139,21 @@ events = Table(
 MODE_ACTIVE = "active"            # normal operation
 MODE_DEACTIVATED = "deactivated"  # switched off by an admin: no images, no updates, rare check-ins
 DEVICE_MODES = (MODE_ACTIVE, MODE_DEACTIVATED)
+
+# Onboarding states (devices.state)
+STATE_PENDING = "pending"        # label printed, the device has not sent its code yet
+STATE_ENROLLED = "enrolled"      # device sent its code, the admin has not confirmed yet
+STATE_ACTIVE = "active"          # confirmed, normal operation
+DEVICE_STATES = (STATE_PENDING, STATE_ENROLLED, STATE_ACTIVE)
+
+
+def normalize_state(state) -> str:
+    value = (state or "").strip().lower()
+    return value if value in DEVICE_STATES else STATE_ACTIVE  # old rows have no state
+
+
+def state_is_active(state) -> bool:
+    return normalize_state(state) == STATE_ACTIVE
 
 
 def normalize_mode(mode) -> str:

@@ -19,6 +19,7 @@
 #endif
 
 static WiFiClientSecure secureClient;
+static WiFiClientSecure pinnedSecureClient;  // no certificate check, see pinnedClient()
 static WiFiClient plainClient;
 static String caPem;  // must stay alive: setCACert() only keeps the pointer
 
@@ -72,7 +73,7 @@ WiFiClient *netClient(const Settings &s) {
   return &secureClient;
 }
 
-String sha256Prefix(const String &text) {
+String sha256Hex(const String &text) {
   mbedtls_sha256_context context;
   mbedtls_sha256_init(&context);
   SHA256_START(&context);
@@ -80,7 +81,18 @@ String sha256Prefix(const String &text) {
   unsigned char digest[32];
   SHA256_FINISH(&context, digest);
   mbedtls_sha256_free(&context);
-  char out[9];
-  snprintf(out, sizeof(out), "%02x%02x%02x%02x", digest[0], digest[1], digest[2], digest[3]);
+  char out[65];
+  for (int i = 0; i < 32; i++) snprintf(out + i * 2, 3, "%02x", digest[i]);
   return String(out);
+}
+
+String sha256Prefix(const String &text) {
+  return sha256Hex(text).substring(0, 8);
+}
+
+WiFiClient *pinnedClient() {
+  // mbedTLS without a server certificate check. This is only safe because the answer is
+  // checked against a fingerprint that came over the label (not over the network).
+  pinnedSecureClient.setInsecure();
+  return &pinnedSecureClient;
 }

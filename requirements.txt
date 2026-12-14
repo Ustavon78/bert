@@ -10,3 +10,5 @@ numpy
 fastapi
 python-multipart
 uvicorn
+# QR code for the setup label (pure Python, writes SVG)
+qrcode

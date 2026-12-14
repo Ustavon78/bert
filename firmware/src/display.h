@@ -14,3 +14,8 @@ void displayShow(const uint8_t *blackPlane, const uint8_t *redPlane);
 
 // Draw a test pattern: left half black with a white notch in the top-left corner, right half red.
 void displayTestPattern();
+
+// Draw a short message during the setup (SSID, password, IP, state). Blocks for about 20 seconds
+// (full refresh of a three-colour panel). Only built when SETUP_SCREEN is 1.
+void displayMessage(const String &title, const String &line1, const String &line2 = "",
+                    const String &line3 = "");

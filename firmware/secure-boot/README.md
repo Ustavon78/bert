@@ -67,7 +67,7 @@ Das ist **endgültig**. Nur mit einem Testgerät beginnen.
 
 ```bash
 # Signatur der App
-espsecure.py verify_signature --version 2 \
+espsecure verify-signature --version 2 \
     --keyfile secure-boot-key.pub.pem dist/xiao_ee05_0.5.0.bin
 
 # Status im Gerät (serielle Konsole)

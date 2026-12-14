@@ -32,6 +32,13 @@ ask_secret() {  # ask_secret VARIABLE "Question"
   printf -v "$variable" '%s' "$answer"
 }
 
+ask_optional() {  # ask_optional VARIABLE "Question": an empty answer is allowed
+  local variable="$1" prompt="$2" answer
+  read -r -p "$prompt: " answer
+  case "$answer" in *\'*) fail "Please do not use a single quote (') in the answer." ;; esac
+  printf -v "$variable" '%s' "$answer"
+}
+
 random_hex() {  # 32 random hex characters
   if command -v openssl >/dev/null 2>&1; then
     openssl rand -hex 16
@@ -81,6 +88,28 @@ default_tz="$(cat /etc/timezone 2>/dev/null || timedatectl show -p Timezone --va
 ask TIMEZONE "Time zone" "$default_tz"
 ask ADMIN_USER_NAME "Name of the admin user" "admin"
 
+echo
+echo "Backup: a database dump is written to backups/ on this machine every night at 03:00."
+echo "A second copy on a USB stick is safer: if the Pi or the SD card fails, that copy remains."
+ask_optional BACKUP_EXTRA_DIR "Folder on the USB stick for the second copy (e.g. /media/$USER/BACKUP/bert), Enter to skip"
+BACKUP_EXTRA_DIR="${BACKUP_EXTRA_DIR%/}"
+if [ -n "$BACKUP_EXTRA_DIR" ]; then
+  case "$BACKUP_EXTRA_DIR" in
+    /*) ;;
+    *) fail "The backup folder must be a full path, for example /media/$USER/BACKUP/bert" ;;
+  esac
+  mkdir -p "$BACKUP_EXTRA_DIR" || fail "Cannot create $BACKUP_EXTRA_DIR. Is the stick plugged in?"
+  [ -w "$BACKUP_EXTRA_DIR" ] || fail "$BACKUP_EXTRA_DIR is not writable."
+  # The marker file proves later that the stick is really there and not an empty folder on the SD card.
+  printf '%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" > "$BACKUP_EXTRA_DIR/.bert-backup-target"
+  mount_point="$(findmnt -no TARGET -T "$BACKUP_EXTRA_DIR" 2>/dev/null || true)"
+  if [ -z "$mount_point" ] || [ "$mount_point" = "/" ]; then
+    echo "Warning: $BACKUP_EXTRA_DIR is on the SD card (/), not on a separate USB stick."
+    read -r -p "Use it anyway? [y/N]: " answer
+    [ "${answer:-N}" = "y" ] || fail "Cancelled. Plug the stick in, or leave the field empty."
+  fi
+fi
+
 # ---------------------------------------------------------------- configuration
 bold "Creating the configuration..."
 DB_PASSWORD="$(random_hex)"
@@ -118,6 +147,7 @@ OTA_WINDOW=21:00-05:00
 MIN_WAKE_GAP_SECONDS=900
 WAKE_JITTER_SECONDS=120
 WORKER_INTERVAL_SECONDS=300
+BACKUP_EXTRA_DIR='$BACKUP_EXTRA_DIR'
 ENV
 cat > .env.db <<ENVDB
 MARIADB_ROOT_PASSWORD=$DB_ROOT_PASSWORD
@@ -172,6 +202,46 @@ case "${answer:-Y}" in
   [Yy]*) sudo ln -sf "$PWD/epaper" /usr/local/bin/epaper && echo "Done. Try:  epaper status" ;;
 esac
 
+if [ -n "$BACKUP_EXTRA_DIR" ]; then
+  read -r -p "Copy the backups to the stick every night at 03:30 (systemd timer)? [Y/n]: " answer
+  case "${answer:-Y}" in
+    [Yy]*)
+      if [ -d /run/systemd/system ]; then
+        # With 'sudo ./install.sh' the service must run as the normal user, not as root.
+        service_user="${SUDO_USER:-$USER}"
+        sudo tee /etc/systemd/system/bert-backup-sync.service >/dev/null <<UNIT
+[Unit]
+Description=Bert: copy the database backups to the second location
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=$service_user
+WorkingDirectory=$PWD
+ExecStart=$PWD/epaper backup-sync
+UNIT
+        sudo tee /etc/systemd/system/bert-backup-sync.timer >/dev/null <<UNIT
+[Unit]
+Description=Bert: daily copy of the backups to the second location
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+        sudo systemctl daemon-reload
+        sudo systemctl enable --now bert-backup-sync.timer
+        echo "Timer installed. Check it with:  systemctl list-timers bert-backup-sync.timer"
+      else
+        echo "systemd is not running here. Copy the backups by hand:  ./epaper backup-sync"
+      fi
+      ;;
+    *) echo "No timer. Copy the backups by hand with:  ./epaper backup-sync" ;;
+  esac
+fi
+
 # ---------------------------------------------------------------- summary
 bold "Bert is running"
 cat <<SUMMARY
@@ -196,9 +266,12 @@ cat <<SUMMARY
                   docker compose up -d api worker. Without it, uploads are not checked.
 
   Backups:        every night at 03:00 in the folder backups/ (the last 14 are kept)
+  Second copy:    ${BACKUP_EXTRA_DIR:-(not set — you can add a USB stick later with: ./epaper backup-target /media/USER/STICK/bert)}
 
   Important:      keep a copy of certs/ca/ca.key and of backups/ somewhere else.
                   Without the CA key a new server certificate cannot be created
                   and every display would need to be set up again.
+                  For that copy:   ./epaper rescue-export
+                  After a dead Pi: see deploy/README.md, section "Disaster: new Pi".
 
 SUMMARY

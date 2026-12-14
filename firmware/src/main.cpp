@@ -2,8 +2,13 @@
 // Bert display firmware.
 //
 // Flow after every wake-up:
-//   WiFi -> POST /api/checkin -> (update: install and restart)
-//                             -> (image: GET /api/image, draw, remember hash) -> deep sleep
+//   WiFi (slot 1, then slot 2) -> CA (if missing: download and check the fingerprint from the label)
+//   -> not confirmed yet? enroll with the code from the label and poll until an admin confirms
+//   -> POST /api/checkin -> (update: install and restart)
+//                        -> (image: GET /api/image, draw, remember hash) -> deep sleep
+//
+// Setup: no settings -> the setup WLAN opens by itself. Three short presses on BOOT open it at any
+// time. After CHECKIN_FAILS_BEFORE_AP failed wake-ups it opens as well, so nothing stays locked out.
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -13,9 +18,11 @@
 #include "battery.h"
 #include "config.h"
 #include "display.h"
+#include "enroll.h"
 #include "net.h"
 #include "ota.h"
 #include "settings.h"
+#include "setup_ap.h"
 
 static void wifiOff() {
   WiFi.disconnect(true);
@@ -32,9 +39,26 @@ static void wifiOff() {
   while (true) {}  // never reached
 }
 
-static bool connectWifi(const Settings &s) {
+// One wake-up that did not work. After several in a row the setup WLAN opens, so that a wrong
+// WLAN, a new router or a wrong server address never locks the display out.
+[[noreturn]] static void failAndSleep(uint32_t seconds) {
+  int fails = loadFailCount() + 1;
+  Serial.printf("Failure %d of %d\n", fails, CHECKIN_FAILS_BEFORE_AP);
+  if (fails >= CHECKIN_FAILS_BEFORE_AP) {
+    saveFailCount(0);
+    Serial.println(F("Too many failures: opening the setup WLAN"));
+    runSetupAp(false);
+  } else {
+    saveFailCount(fails);
+  }
+  sleepFor(seconds);
+}
+
+static bool connectWifi(const String &ssid, const String &pass) {
+  if (!ssid.length()) return false;
+  Serial.printf("Connecting to '%s'\n", ssid.c_str());
   WiFi.mode(WIFI_STA);
-  WiFi.begin(s.ssid.c_str(), s.pass.c_str());
+  WiFi.begin(ssid.c_str(), pass.c_str());
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED) {
     if (millis() - start > WIFI_TIMEOUT_MS) return false;
@@ -42,6 +66,47 @@ static bool connectWifi(const Settings &s) {
   }
   Serial.printf("WiFi connected, RSSI %d dBm\n", WiFi.RSSI());
   return true;
+}
+
+// Slot 1 first, then the backup slot. An empty second slot is skipped.
+static bool connectAnyWifi(const Settings &s) {
+  if (connectWifi(s.ssid, s.pass)) return true;
+  Serial.println(F("First WLAN failed"));
+  WiFi.disconnect(true, true);
+  if (!s.ssid2.length()) return false;
+  return connectWifi(s.ssid2, s.pass2);
+}
+
+// Ask the server for the confirmation and wait for the admin. Never returns without "active".
+static void waitForConfirmation(Settings &s) {
+  Serial.println(F("Waiting for the confirmation in the admin page"));
+  displayMessage(F("Bert einrichten"), s.id.length() ? String("Gerät " + s.id) : String("Neues Gerät"),
+                 F("Wartet auf Freigabe"));
+
+  if (!s.id.length() || !s.token.length()) {
+    EnrollResult result = enrollDevice(s);
+    if (result == EnrollResult::WrongCode) {
+      Serial.println(F("The code from the label is unknown or already used"));
+      displayMessage(F("Bert einrichten"), F("Code ungültig"), F("BOOT dreimal: neu einrichten"));
+      runSetupAp(true);  // let the user scan a new label
+      sleepFor(ENROLL_RETRY_SLEEP_SECONDS);
+    }
+    if (result != EnrollResult::Ok) failAndSleep(ENROLL_RETRY_SLEEP_SECONDS);
+  }
+
+  unsigned long start = millis();
+  while (millis() - start < ENROLL_POLL_TOTAL_MS) {
+    String state = enrollmentState(s);
+    if (state == "active") {
+      saveEnrollmentState("active");
+      s.state = "active";
+      Serial.println(F("Confirmed by the admin"));
+      return;
+    }
+    delay(ENROLL_POLL_MS);
+  }
+  Serial.println(F("Nobody confirmed the device yet"));
+  sleepFor(ENROLL_RETRY_SLEEP_SECONDS);
 }
 
 // Download the pending image and draw it.
@@ -84,11 +149,22 @@ void setup() {
   Settings settings;
   loadSettings(settings);
 
-  // The console opens only after power-on/reset, not after a timer wake-up (saves energy).
+  // The console and the BOOT button work only after power-on/reset, not after a timer wake-up.
   bool coldStart = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_UNDEFINED;
-  if (coldStart || !settingsComplete(settings)) {
-    runSerialSetup(!settingsComplete(settings));
+  bool buttonSetup = coldStart && setupButtonPressed();
+  if (coldStart) {
+    runSerialSetup(false);  // a short window, incomplete devices no longer wait here
     loadSettings(settings);
+  }
+
+  if (!isConfigured(settings) || buttonSetup) {
+    Serial.println(isConfigured(settings) ? F("Setup WLAN requested by the button")
+                                         : F("No settings yet, opening the setup WLAN"));
+    runSetupAp(!isConfigured(settings));
+    // The access point ended without saving.
+    displayMessage(F("Bert einrichten"), F("Einrichtung offen"),
+                   F("BOOT dreimal kurz drücken"), F("oder am Server 'setup-wlan'"));
+    sleepFor(ENROLL_RETRY_SLEEP_SECONDS);
   }
 
   watchdogStart();  // from here on a hanging firmware restarts itself
@@ -96,14 +172,29 @@ void setup() {
   // Reserve the image buffer before WiFi starts, while the heap is not fragmented yet.
   uint8_t *imageBuffer = displayAllocBuffer();
 
-  if (!connectWifi(settings)) {
+  if (!connectAnyWifi(settings)) {
     Serial.println(F("WiFi connection failed"));
-    sleepFor(RETRY_SLEEP_SECONDS);
+    failAndSleep(RETRY_SLEEP_SECONDS);
   }
+  bool caOk = fetchCa(settings);
+  loadSettings(settings);  // fetchCa stored the CA
+  if (!caOk) {
+    Serial.println(F("The server certificate cannot be checked"));
+    failAndSleep(RETRY_SLEEP_SECONDS);
+  }
+  if (!isActive(settings)) waitForConfirmation(settings);
 
   String currentHash = loadHash();
   CheckinResult result = checkin(settings, currentHash);
-  if (!result.ok) sleepFor(RETRY_SLEEP_SECONDS);
+  if (!result.ok && result.httpCode <= 0 && settings.server2.length()) {
+    // Connection error: the second server address is worth a try.
+    Serial.println(F("Trying the second server"));
+    settings.server = settings.server2;
+    result = checkin(settings, currentHash);
+    if (result.ok) savePrimaryServer(settings.server2);
+  }
+  if (!result.ok) failAndSleep(RETRY_SLEEP_SECONDS);
+  saveFailCount(0);  // the device is back
 
   // The server announces a pending image even next to an update.
   bool imageWanted = result.hash.length() > 0 && result.hash != currentHash;

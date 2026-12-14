@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import select, update
 
 import config  # noqa: F401  (lädt die .env)
-from db import days, device_is_active, devices, engine, lessons, teachers
+from db import days, device_is_active, devices, engine, lessons, state_is_active, teachers
 from schooldays import display_day
 
 WIDTH, HEIGHT = 800, 480
@@ -211,7 +211,8 @@ def main() -> int:
     with engine.connect() as conn:
         # Filter in Python with the shared helper, so the renderer and the API always agree
         # about which devices are active (an SQL comparison may ignore case, the API did not).
-        active = [d for d in conn.execute(select(devices)).all() if device_is_active(d.mode)]
+        active = [d for d in conn.execute(select(devices)).all()
+                  if device_is_active(d.mode) and state_is_active(d.state)]
         day_row = conn.execute(select(days).where(days.c.day == day)).first()
         rows = conn.execute(select(lessons).where(lessons.c.day == day)).all()
         names = {t.abbreviation.strip().casefold(): t.name

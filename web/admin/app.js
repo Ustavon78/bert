@@ -19,6 +19,7 @@ const LEVEL_LABELS = { info: "Info", warning: "Warnung", error: "Fehler" };
 const state = {
   status: null,
   devices: [],
+  profile: null,
   firmware: [],
   signing: null,
   schedule: null,
@@ -79,6 +80,7 @@ function statusBadge(device) {
     overdue: ["überfällig", "warn"],
     never_seen: ["nie gesehen", "soft"],
     deactivated: ["deaktiviert", "soft"],
+    pending: ["wartet", "strong"],
   };
   const [text, cls] = map[device.status] || [device.status, ""];
   return badge(text, cls);
@@ -116,7 +118,8 @@ async function api(path, options) {
 }
 
 // ---------------------------------------------------------------- dialogs
-for (const id of ["dialog-confirm", "dialog-token", "dialog-device", "dialog-image", "dialog-create"]) {
+for (const id of ["dialog-confirm", "dialog-token", "dialog-device", "dialog-image", "dialog-create",
+                  "dialog-label"]) {
   const dialog = $(id);
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) dialog.close();
@@ -156,6 +159,13 @@ function showImage(device) {
 
 $("image-close").addEventListener("click", () => $("dialog-image").close());
 $("device-dialog-close").addEventListener("click", () => $("dialog-device").close());
+$("label-close").addEventListener("click", () => $("dialog-label").close());
+$("label-print").addEventListener("click", () => {
+  const area = $("print-area");
+  area.replaceChildren($("label-card").cloneNode(true));
+  window.print();
+  setTimeout(() => area.replaceChildren(), 500);
+});
 
 // ---------------------------------------------------------------- status
 function renderStatus() {
@@ -166,6 +176,7 @@ function renderStatus() {
 
   const cards = [
     ["Geräte", c.total, c.active + " aktiv", false],
+    ["Wartet", c.pending || 0, "nicht bestätigt", (c.pending || 0) > 0],
     ["Überfällig", c.overdue, "kein Checkin", c.overdue > 0],
     ["Mit Fehler", c.with_error, "letzte Meldung", c.with_error > 0],
     ["Einrichtung", c.setup_open, "offen", c.setup_open > 0],
@@ -292,9 +303,80 @@ function securityBadges(device) {
   return nodes;
 }
 
+function pendingDevices() {
+  return state.devices.filter(device => device.state && device.state !== "active");
+}
+
+function renderPending() {
+  const list = pendingDevices();
+  $("pending-box").classList.toggle("hidden", !list.length);
+  $("pending-count").textContent = String(list.length);
+  $("pending-list").replaceChildren(...list.map(device => el("div", { class: "pending-card" },
+    el("div", { class: "who" },
+      el("div", {}, el("strong", { text: "Gerät " + device.id }), " · Raum " + device.room),
+      el("div", { class: "small muted", text: device.state === "enrolled"
+        ? "Hat sich gemeldet. Der Code muss zum Etikett passen."
+        : "Noch nicht gemeldet. Etikett scannen oder erneut drücken." })),
+    el("div", { class: "pair", text: device.pair_code || "------", title: "Bestätigungscode" }),
+    el("div", { class: "actions" },
+      device.state === "enrolled"
+        ? el("button", { type: "button", class: "primary", text: "Bestätigen",
+            onclick: () => confirmPendingDevice(device) })
+        : el("span", { class: "small muted", text: "Meldet sich noch nicht" }),
+      el("button", { type: "button", text: "Etikett", onclick: () => showLabel(device) }),
+      el("button", { type: "button", text: "Ablehnen",
+        onclick: () => rejectPendingDevice(device) })))));
+}
+
+async function confirmPendingDevice(device) {
+  const text = "Gerät " + device.id + " für Raum " + device.room + " bestätigen?\n\n" +
+    "Der Code auf dem Etikett muss " + (device.pair_code || "?") + " sein.";
+  if (!await confirmDialog("Gerät bestätigen", text, "Bestätigen")) return;
+  try {
+    await api("/devices/" + encodeURIComponent(device.id) + "/confirm", { method: "POST" });
+    toast("Gerät " + device.id + " bestätigt.");
+    await loadDevices();
+  } catch (error) { toast("Bestätigen: " + error.message, true); }
+}
+
+async function rejectPendingDevice(device) {
+  if (!await confirmDialog("Gerät ablehnen",
+    "Eintrag für Gerät " + device.id + " löschen? Das Gerät muss dann neu angelegt werden.", "Löschen")) return;
+  try {
+    await api("/devices/" + encodeURIComponent(device.id), { method: "DELETE" });
+    toast("Eintrag " + device.id + " gelöscht.");
+    await loadDevices();
+  } catch (error) { toast("Löschen: " + error.message, true); }
+}
+
+function labelUrl(deviceId) {
+  return API + "/devices/" + encodeURIComponent(deviceId) + "/label.svg";
+}
+
+function showLabel(device, setup) {
+  const info = setup || {};
+  const profileReady = info.profile_ready !== undefined
+    ? info.profile_ready : Boolean(state.profile && state.profile.ssid);
+  $("label-title").textContent = "Etikett · Gerät " + device.id;
+  $("label-room").textContent = device.room || "";
+  $("label-id").textContent = device.id;
+  $("label-ap").textContent = info.ap_ssid || ("bert-" + device.id);
+  // The first start is open. After the first save this code protects the setup WLAN, so the
+  // label always shows it.
+  $("label-ap-pass").textContent = info.setup_code || device.setup_code || "offen";
+  $("label-pair").textContent = info.pair_code || device.pair_code || "–";
+  $("label-qr").src = (info.label_url || labelUrl(device.id)) + "?t=" + Date.now();
+  const warning = $("label-warning");
+  warning.classList.toggle("hidden", profileReady);
+  warning.textContent = profileReady ? "" :
+    "Kein Schul-WLAN gespeichert. Trage es oben unter „Einrichtung“ ein, sonst fehlt es im QR-Code.";
+  $("dialog-label").showModal();
+}
+
 function renderDevices() {
   const body = $("device-rows");
-  const devices = state.devices.filter(deviceMatches);
+  renderPending();
+  const devices = state.devices.filter(device => device.state === "active").filter(deviceMatches);
   $("device-count").textContent = devices.length + " von " + state.devices.length;
   if (!devices.length) {
     body.replaceChildren(el("tr", {}, el("td", { colspan: "8", class: "muted", text: "Keine Geräte." })));
@@ -406,12 +488,15 @@ function openDeviceDialog(device) {
     } })));
 
   body.append(el("p", { class: "small muted", text: device.setup_code
-    ? "Einrichtungs-WLAN: Am Gerät in der Konsole 'setup-wlan' eingeben. Netz 'bert-" + device.id +
-      "' (versteckt), Passwort = Setup-Code. Es endet nach 10 Minuten."
-    : "Kein Setup-Code hinterlegt (Gerät vor dieser Version angelegt)." }));
+    ? "Einrichtungs-WLAN: dreimal kurz BOOT drücken (oder in der Konsole 'setup-wlan' eingeben). " +
+      "Netz 'bert-" + device.id + "', Passwort " + device.setup_code + ". Es endet nach 10 Minuten."
+    : "Kein Setup-Passwort hinterlegt. Das Gerät öffnet sein Netz dann offen für 10 Minuten." }));
 
   body.append(el("h3", { text: "Aktionen" }));
   body.append(el("div", { class: "actions" },
+    device.enroll_code
+      ? el("button", { type: "button", text: "Etikett mit QR", onclick: () => showLabel(device) })
+      : null,
     el("button", { type: "button", text: "Bild ansehen", onclick: () => showImage(device) }),
     el("button", { type: "button", text: "Token erneuern", onclick: async () => {
       if (!await confirmDialog("Token erneuern", "Neuen Token für Gerät " + device.id + " erzeugen? Der alte wird ungültig.", "Erneuern")) return;
@@ -471,8 +556,8 @@ $("device-create").addEventListener("submit", async (event) => {
     const result = await api("/devices", { method: "POST", body: { room, name: name || null } });
     $("dialog-create").close();
     toast("Gerät " + result.device.id + " für Raum " + room + " angelegt.");
-    showToken("Gerät angelegt · " + result.device.id, result.token, result.console_commands, result.setup_code);
     await loadDevices();
+    showLabel(result.device, result.setup);
   } catch (error) {
     toast("Anlegen: " + error.message, true);
   }
@@ -741,6 +826,56 @@ $("teacher-bulk-send").addEventListener("click", async () => {
 });
 
 // ---------------------------------------------------------------- load
+async function loadSetupProfile() {
+  try {
+    const result = await api("/setup-profile");
+    state.profile = result.profile || {};
+    $("wifi-ssid").value = state.profile.ssid || "";
+    $("wifi-pass").value = state.profile.password || "";
+    $("wifi-ssid2").value = state.profile.ssid2 || "";
+    $("wifi-pass2").value = state.profile.password2 || "";
+    const caRows = [
+      ["Fingerabdruck", result.ca_pin || "keine CA"],
+      ["Server", result.public_url || "–"],
+      ["CA auf dem Server", result.has_ca ? "vorhanden" : "fehlt"],
+    ];
+    $("setup-ca").replaceChildren(...caRows.flatMap(([label, value]) => [
+      el("dt", { text: label }),
+      el("dd", { class: label === "Fingerabdruck" ? "mono" : "", text: value }),
+    ]));
+    const warnings = [];
+    if (!state.profile.ssid) {
+      warnings.push(el("p", { class: "warn small", text:
+        "Noch kein Schul-WLAN gespeichert. Neue Etiketten haben dann keinen WLAN-Namen und kein Passwort." }));
+    }
+    if (!result.has_ca) {
+      warnings.push(el("p", { class: "warn small", text:
+        "Auf dem Server liegt keine CA. Erst installieren, sonst kann kein Gerät HTTPS prüfen." }));
+    }
+    $("setup-warning").replaceChildren(...warnings);
+  } catch (error) {
+    $("setup-ca").replaceChildren(el("dt", { text: "Nicht geladen" }), el("dd", { text: error.message }));
+  }
+}
+
+$("setup-profile").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const body = {
+    ssid: $("wifi-ssid").value.trim(),
+    password: $("wifi-pass").value,
+    ssid2: $("wifi-ssid2").value.trim(),
+    password2: $("wifi-pass2").value,
+  };
+  try {
+    const result = await api("/setup-profile", { method: "PUT", body });
+    state.profile = result.profile || {};
+    toast("Schul-WLAN gespeichert.");
+    await loadSetupProfile();
+  } catch (error) {
+    toast("WLAN: " + error.message, true);
+  }
+});
+
 async function loadStatus() {
   try {
     state.status = await api("/status");
@@ -795,7 +930,7 @@ async function loadTeachers(query) {
 function loadAll() {
   $("stamp").textContent = new Date().toLocaleString("de-DE");
   return Promise.allSettled([
-    loadStatus(), loadDevices(), loadFirmware(), loadSchedule(),
+    loadStatus(), loadDevices(), loadFirmware(), loadSchedule(), loadSetupProfile(),
     loadTeachers(), loadMissingTeachers(), loadLogs(false),
   ]);
 }

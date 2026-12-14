@@ -24,19 +24,33 @@ void loadSettings(Settings &s) {
   prefs.begin(NAMESPACE, false);
   s.ssid = getOrEmpty("ssid");
   s.pass = getOrEmpty("pass");
+  s.ssid2 = getOrEmpty("ssid2");
+  s.pass2 = getOrEmpty("pass2");
   s.server = getOrEmpty("server");
+  s.server2 = getOrEmpty("server2");
   s.id = getOrEmpty("id");
   s.token = getOrEmpty("token");
   s.ca = getOrEmpty("ca");
   s.setupcode = getOrEmpty("setupcode");
+  s.enrollcode = getOrEmpty("enrollcode");
+  s.pin = getOrEmpty("pin");
+  s.state = getOrEmpty("state");
   prefs.end();
+}
+
+bool isActive(const Settings &s) {
+  return s.state.length() == 0 || s.state == "active";
+}
+
+bool isConfigured(const Settings &s) {
+  return s.ssid.length() > 0 && s.server.length() > 0;
 }
 
 bool settingsComplete(const Settings &s) {
   bool basics = s.ssid.length() && s.server.length() && s.id.length() && s.token.length();
   // An https:// server can only be verified with its CA certificate.
   bool needsCa = s.server.startsWith("https://") && s.ca.length() == 0;
-  return basics && !needsCa;
+  return basics && !needsCa && isActive(s);
 }
 
 String loadHash() {
@@ -65,12 +79,58 @@ void clearSetupPending() {
   prefs.end();
 }
 
-void saveNetworkSettings(const String &ssid, const String &pass, const String &server) {
+void saveSetupFields(const Settings &s) {
   prefs.begin(NAMESPACE, false);
-  prefs.putString("ssid", ssid);
-  if (pass.length()) prefs.putString("pass", pass);
-  prefs.putString("server", server);
+  prefs.putString("ssid", s.ssid);
+  if (s.pass.length()) prefs.putString("pass", s.pass);
+  prefs.putString("ssid2", s.ssid2);
+  if (s.pass2.length()) prefs.putString("pass2", s.pass2);
+  prefs.putString("server", s.server);
+  prefs.putString("server2", s.server2);
+  if (s.setupcode.length()) prefs.putString("setupcode", s.setupcode);
+  if (s.enrollcode.length()) prefs.putString("enrollcode", s.enrollcode);
+  if (s.pin.length()) prefs.putString("pin", s.pin);
   prefs.putBool("setup_used", true);  // reported once at the next check-in
+  prefs.end();
+}
+
+void saveCa(const String &ca) {
+  prefs.begin(NAMESPACE, false);
+  prefs.putString("ca", ca);
+  prefs.end();
+}
+
+void savePrimaryServer(const String &url) {
+  prefs.begin(NAMESPACE, false);
+  prefs.putString("server", url);
+  prefs.end();
+}
+
+void saveEnrollment(const String &id, const String &token, const String &state) {
+  prefs.begin(NAMESPACE, false);
+  prefs.putString("id", id);
+  prefs.putString("token", token);
+  prefs.putString("state", state);
+  prefs.remove("enrollcode");  // one-time code, not needed any more
+  prefs.end();
+}
+
+void saveEnrollmentState(const String &state) {
+  prefs.begin(NAMESPACE, false);
+  prefs.putString("state", state);
+  prefs.end();
+}
+
+int loadFailCount() {
+  prefs.begin(NAMESPACE, false);
+  int count = prefs.isKey("fails") ? prefs.getInt("fails", 0) : 0;
+  prefs.end();
+  return count;
+}
+
+void saveFailCount(int count) {
+  prefs.begin(NAMESPACE, false);
+  prefs.putInt("fails", count);
   prefs.end();
 }
 
@@ -79,12 +139,16 @@ static void printHelp() {
   Serial.println(F("  show                 show the current settings"));
   Serial.println(F("  set ssid <value>     WiFi name"));
   Serial.println(F("  set pass <value>     WiFi password"));
-  Serial.println(F("  set server <url>     e.g. http://192.168.1.10:8000"));
-  Serial.println(F("  set id <value>       device id"));
-  Serial.println(F("  set token <value>    device token"));
+  Serial.println(F("  set ssid2 <value>    second WiFi name (backup)"));
+  Serial.println(F("  set pass2 <value>    second WiFi password"));
+  Serial.println(F("  set server <url>     e.g. https://192.168.1.10"));
+  Serial.println(F("  set server2 <url>    second server address (backup)"));
+  Serial.println(F("  set id <value>       device id (normally from the label)"));
+  Serial.println(F("  set token <value>    device token (normally from the label)"));
   Serial.println(F("  set ca <base64>      CA certificate of the server (one line, needed for https://)"));
-  Serial.println(F("  set setupcode <code> WPA2 password of the setup access point (8+ characters)"));
-  Serial.println(F("  setup-wlan           start the setup access point (10 minutes)"));
+  Serial.println(F("  set setupcode <code> WPA2 password of the setup WLAN (8+ characters)"));
+  Serial.println(F("  set pin <hex>        CA fingerprint from the label (16 hex characters)"));
+  Serial.println(F("  setup-wlan           start the setup WLAN (10 minutes)"));
   Serial.println(F("  batt                 show the battery voltage"));
   Serial.println(F("  reset-hash           forget the shown image (forces a new download)"));
   Serial.println(F("  factory-reset        delete all settings"));
@@ -95,11 +159,16 @@ static void printHelp() {
 static void showSettings() {
   Settings s;
   loadSettings(s);
+  Serial.printf("state:  %s\n", isActive(s) ? "active" : s.state.c_str());
   Serial.printf("ssid:   %s\n", s.ssid.c_str());
   Serial.printf("pass:   %s\n", s.pass.length() ? "(set)" : "(empty)");
+  Serial.printf("ssid2:  %s\n", s.ssid2.c_str());
+  Serial.printf("pass2:  %s\n", s.pass2.length() ? "(set)" : "(empty)");
   Serial.printf("server: %s%s\n", s.server.c_str(), s.server.startsWith("http://") ? "  (NOT encrypted!)" : "");
+  Serial.printf("server2:%s\n", s.server2.c_str());
   Serial.printf("ca:     %s", s.ca.length() ? "(set, " : "(empty)\n");
   if (s.ca.length()) Serial.printf("%u characters, sha256 %s)\n", (unsigned)s.ca.length(), sha256Prefix(s.ca).c_str());
+  Serial.printf("pin:    %s\n", s.pin.c_str());
   Serial.printf("id:     %s\n", s.id.c_str());
   Serial.printf("token:  %s\n", s.token.length() ? "(set)" : "(empty)");
   Serial.printf("setup:  %s\n", s.setupcode.length() ? "(set)" : "(empty)");
@@ -108,6 +177,15 @@ static void showSettings() {
   if (battery >= 0) {
     Serial.printf("batt:   %d mV (%.2f V)\n", battery, battery / 1000.0f);
   }
+}
+
+static bool isHex(const String &value) {
+  if (!value.length()) return false;
+  for (size_t i = 0; i < value.length(); i++) {
+    char c = value[i];
+    if (!isxdigit((unsigned char)c)) return false;
+  }
+  return true;
 }
 
 // Returns true if the console should be left ("start").
@@ -122,7 +200,9 @@ static bool handleCommand(String line) {
   } else if (line == "test") {
     displayTestPattern();
   } else if (line == "setup-wlan") {
-    runSetupAp();
+    Settings current;
+    loadSettings(current);
+    runSetupAp(!isConfigured(current));
   } else if (line == "batt") {
     int battery = batteryMillivolts();
     if (battery < 0) Serial.println(F("This board has no battery measurement"));
@@ -146,11 +226,17 @@ static bool handleCommand(String line) {
     }
     String key = rest.substring(0, space);
     String value = rest.substring(space + 1);
-    if (key != "ssid" && key != "pass" && key != "server" && key != "id" && key != "token" && key != "ca" && key != "setupcode") {
+    if (key != "ssid" && key != "pass" && key != "ssid2" && key != "pass2" && key != "server" &&
+        key != "server2" && key != "id" && key != "token" && key != "ca" && key != "setupcode" &&
+        key != "pin") {
       Serial.println(F("ERROR unknown key"));
       return false;
     }
-    while (key == "server" && value.endsWith("/")) value.remove(value.length() - 1);
+    while (key.startsWith("server") && value.endsWith("/")) value.remove(value.length() - 1);
+    if (key.startsWith("server") && !value.startsWith("http://") && !value.startsWith("https://")) {
+      Serial.println(F("ERROR the server must start with http:// or https://"));
+      return false;
+    }
     if (key == "ca") {
       // Base64 only, and a plausible length for one certificate.
       bool valid = value.length() >= 200 && value.length() <= 1400;
@@ -162,6 +248,10 @@ static bool handleCommand(String line) {
         Serial.println(F("ERROR the CA must be one line of base64 (the content of ca.b64)"));
         return false;
       }
+    }
+    if (key == "pin" && !(value.length() == 16 && isHex(value))) {
+      Serial.println(F("ERROR the pin is 16 hex characters (sha256 of ca.b64, first 16)"));
+      return false;
     }
     if (key == "setupcode") {
       bool valid = value.length() >= 8 && value.length() <= 32;

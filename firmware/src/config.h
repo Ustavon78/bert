@@ -5,7 +5,7 @@
 #pragma once
 
 #ifndef FW_VERSION
-#define FW_VERSION "0.4.2"
+#define FW_VERSION "0.5.0"
 #endif
 
 // Timing
@@ -17,6 +17,24 @@
 #define SERIAL_SETUP_WINDOW_MS 10000  // console window after power-on (not after timer wake-ups)
 #define SERIAL_LINE_MAX 1500          // longest console line (the CA certificate is about 550 characters)
 #define SETUP_AP_TIMEOUT_MS 600000    // the setup access point stops after 10 minutes
+#define SETUP_AP_FAIL_TIMEOUT_MS 900000  // after repeated failures the access point stays 15 minutes
+
+// Onboarding (see provisioning.py on the server)
+#define CHECKIN_FAILS_BEFORE_AP 6     // failed wake-ups in a row before the setup WLAN opens
+#define ENROLL_POLL_MS 5000           // ask the server for the confirmation this often
+#define ENROLL_POLL_TOTAL_MS 600000   // give up polling after 10 minutes
+#define ENROLL_RETRY_SLEEP_SECONDS 900  // sleep this long when nobody confirms
+
+// Setup button: the BOOT button of the board, three short presses after power-on.
+#define SETUP_BUTTON_GPIO 0
+#define SETUP_BUTTON_WINDOW_MS 3000
+#define SETUP_BUTTON_PRESSES 3
+
+// Write the SSID, password and state on the panel while the setup WLAN is open.
+// A full refresh takes about 20 seconds. Set to 0 for flashing many boards without a panel.
+#ifndef SETUP_SCREEN
+#define SETUP_SCREEN 1
+#endif
 
 // ---------------------------------------------------------------------------
 // Safety (updates and hangs)

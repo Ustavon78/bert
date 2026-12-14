@@ -12,6 +12,9 @@ Endpoints:
     POST /api/checkin                    device reports its state, server answers with an action
     GET  /api/image                      current image of the device (two bit planes, 96000 bytes)
     GET  /api/firmware/{board}/{ver}     firmware binary, only the version assigned to the device
+    POST /api/enroll                     new device sends the one-time code from its label
+    GET  /api/enroll/status              is the device confirmed by an admin yet?
+    GET  /api/ca                         the CA certificate (public, one line of base64)
     GET  /api/health                     liveness check (no authentication)
 
 Firmware files live in FIRMWARE_DIR and are named <board>_<version>.bin,
@@ -22,17 +25,20 @@ import hashlib
 import hmac
 import logging
 import os
+import secrets
 import time
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text, update
 
 import config  # noqa: F401  (loads the .env)
-from db import DEVICE_MODES, device_is_active, devices, engine, normalize_mode
+import provisioning
+from db import (DEVICE_MODES, STATE_ENROLLED, STATE_PENDING, device_is_active, devices,
+                engine, normalize_mode, normalize_state, state_is_active)
 from admin_api import router as admin_router
 from events import clean_text, record_event
 from firmware_files import firmware_file, firmware_info
@@ -94,6 +100,8 @@ def current_device(
 
 
 def require_active(dev) -> None:
+    if not state_is_active(dev.state):
+        raise HTTPException(status_code=403, detail="Device waits for its confirmation in the admin page")
     if not device_is_active(dev.mode):
         raise HTTPException(status_code=403, detail="Device deactivated")
 
@@ -115,6 +123,76 @@ def limited_device(dev=Depends(current_device)):
         for key in [k for k, v in _device_hits.items() if not v or now - v[-1] > 3600]:
             _device_hits.pop(key, None)
     return dev
+
+
+# --------------------------------------------------------------------------
+# Onboarding: a new display learns its id and token from the server
+# --------------------------------------------------------------------------
+# The enroll code is one-time. Limit per address, so that guessing is pointless.
+ENROLL_PER_MINUTE = int(os.getenv("ENROLL_REQUESTS_PER_MINUTE", "5"))
+_enroll_hits: dict[str, list[float]] = {}
+
+
+def _limit_enroll(request: Request) -> None:
+    address = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    hits = [t for t in _enroll_hits.get(address, []) if now - t < 60]
+    if len(hits) >= ENROLL_PER_MINUTE:
+        raise HTTPException(status_code=429, detail="Too many requests", headers={"Retry-After": "60"})
+    hits.append(now)
+    _enroll_hits[address] = hits
+    if len(_enroll_hits) > 500:
+        for key in [k for k, v in _enroll_hits.items() if not v or now - v[-1] > 3600]:
+            _enroll_hits.pop(key, None)
+
+
+class Enroll(BaseModel):
+    code: str = Field(min_length=4, max_length=16)   # one-time code from the label
+    fw: str = Field("", max_length=20)
+    board: str = Field("", max_length=30)
+
+
+@app.post("/api/enroll", status_code=201)
+def enroll(body: Enroll, request: Request):
+    """A display sends the code from its label and gets its id and token.
+
+    The device is `enrolled` afterwards, not `active`: an admin still has to confirm it.
+    """
+    _limit_enroll(request)
+    code = body.code.strip().upper()
+    token = secrets.token_urlsafe(32)
+    now = _now()
+    with engine.begin() as conn:
+        dev = conn.execute(select(devices).where(devices.c.enroll_code == code)).first()
+        if dev is None or normalize_state(dev.state) not in (STATE_PENDING, STATE_ENROLLED):
+            log.warning("Enroll with an unknown or used code from %s", request.client.host if request.client else "?")
+            raise HTTPException(status_code=404, detail="Unknown or already used setup code")
+        conn.execute(update(devices).where(devices.c.id == dev.id).values(
+            token_hash=hashlib.sha256(token.encode()).hexdigest(),
+            state=STATE_ENROLLED, enrolled_at=now, enroll_code=None,
+            board=body.board or dev.board, reported_fw=body.fw or dev.reported_fw,
+        ))
+        record_event("setup", f"Gerät {dev.id} hat sich mit seinem Etikett gemeldet",
+                     device_id=dev.id, conn=conn)
+    return {"id": dev.id, "token": token, "state": STATE_ENROLLED}
+
+
+@app.get("/api/enroll/status")
+def enroll_status(dev=Depends(current_device)):
+    """The device asks whether the admin has confirmed it yet."""
+    return {"id": dev.id, "state": normalize_state(dev.state), "room": dev.room, "name": dev.name}
+
+
+@app.get("/api/ca")
+def get_ca():
+    """The CA certificate as one line of base64. Public data, no authentication.
+
+    A device that has no CA yet downloads it and checks the fingerprint from its label.
+    """
+    text_ca = provisioning.ca_text()
+    if not text_ca:
+        raise HTTPException(status_code=404, detail="No CA certificate on the server")
+    return PlainTextResponse(text_ca + "\n", headers={"Cache-Control": "no-store"})
 
 
 # --------------------------------------------------------------------------
@@ -156,6 +234,10 @@ def decide_action(dev, body: Checkin, now: datetime, firmware_available: bool) -
 
 @app.post("/api/checkin")
 def checkin(body: Checkin, dev=Depends(limited_device)):
+    # A device that waits for its confirmation gets nothing. A deactivated device still checks in:
+    # the answer "deactivated" tells it to sleep long, and this is how it notices its activation.
+    if not state_is_active(dev.state):
+        raise HTTPException(status_code=403, detail="Device waits for its confirmation in the admin page")
     now = _now()
     values = {"last_seen": now, "reported_hash": body.hash or None}
     events: list[tuple[str, str, str]] = []  # (kind, level, message)

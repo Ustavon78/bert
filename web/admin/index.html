@@ -12,12 +12,13 @@
 
 <header class="topbar">
   <div class="wrap topbar-inner">
-    <div>
+    <div class="brand">
       <h1>Bert</h1>
-      <p class="muted small">Verwaltung der Raumdisplays</p>
+      <p class="muted small">Raumdisplays verwalten</p>
     </div>
     <nav aria-label="Abschnitte">
       <a href="#sec-status">Status</a>
+      <a href="#sec-setup">Einrichtung</a>
       <a href="#sec-devices">Geräte</a>
       <a href="#sec-firmware">Firmware</a>
       <a href="#sec-logs">Protokoll</a>
@@ -34,7 +35,10 @@
   <!-- Status -->
   <section id="sec-status">
     <div class="section-head">
-      <h2>Status</h2>
+      <div>
+        <h2>Status</h2>
+        <p class="section-note">Server, Plan und Geräte auf einen Blick.</p>
+      </div>
       <button type="button" id="reload-btn" class="small">Neu laden</button>
     </div>
     <div id="status-cards" class="cards"></div>
@@ -49,11 +53,76 @@
     <pre id="refresh-output" class="hidden"></pre>
   </section>
 
+  <!-- Einrichtung -->
+  <section id="sec-setup">
+    <div class="section-head">
+      <div>
+        <h2>Einrichtung</h2>
+        <p class="section-note">Ein Gerät an den Strom, ein Etikett scannen, im Panel bestätigen.</p>
+      </div>
+    </div>
+
+    <ol class="steps">
+      <li><strong>Etikett drucken.</strong> Im Panel ein Gerät anlegen. Das Etikett enthält einen QR-Code
+        mit WLAN, Server und einem einmaligen Code.</li>
+      <li><strong>Handy verbinden.</strong> Das Gerät öffnet sein eigenes WLAN
+        <span class="mono">bert-&lt;Nummer&gt;</span>. Beim ersten Mal ohne Passwort, 10 Minuten lang.</li>
+      <li><strong>QR scannen.</strong> Mit der Kamera-App. Die Seite des Geräts öffnet sich und
+        übernimmt die Daten. Danach verbindet sich das Gerät mit dem Schul-WLAN.</li>
+      <li><strong>Bestätigen.</strong> Unter „Geräte“ steht das Gerät als „wartet“. Der Code daneben
+        muss zum Etikett passen. Dann bestätigen und den Raum wählen.</li>
+    </ol>
+
+    <div id="setup-warning"></div>
+
+    <h3>Schul-WLAN für die Etiketten</h3>
+    <p class="small muted">
+      Diese Daten stehen im QR-Code. Sie liegen in der Datenbank, nicht im Repository.
+      Zwei Slots, damit ein Gerät bei einem WLAN-Wechsel nicht hängen bleibt.
+    </p>
+    <form id="setup-profile" class="grid-form">
+      <fieldset>
+        <legend>WLAN 1</legend>
+        <div class="row">
+          <div class="grow"><label for="wifi-ssid">Name</label><input id="wifi-ssid" maxlength="32" autocomplete="off"></div>
+          <div class="grow"><label for="wifi-pass">Passwort</label><input id="wifi-pass" type="password" maxlength="63" autocomplete="new-password"></div>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>WLAN 2 <span class="muted small">(optional)</span></legend>
+        <div class="row">
+          <div class="grow"><label for="wifi-ssid2">Name</label><input id="wifi-ssid2" maxlength="32" autocomplete="off"></div>
+          <div class="grow"><label for="wifi-pass2">Passwort</label><input id="wifi-pass2" type="password" maxlength="63" autocomplete="new-password"></div>
+        </div>
+      </fieldset>
+      <div class="row">
+        <button type="submit" class="primary">Speichern</button>
+        <span class="small muted">Das Passwort wird nie im Protokoll angezeigt.</span>
+      </div>
+    </form>
+
+    <h3>Zertifikat (CA)</h3>
+    <dl class="kv" id="setup-ca"></dl>
+    <p class="small muted">
+      Die CA entsteht bei der Installation auf dem Pi, für jede Schule eine eigene.
+      Sie liegt nicht im Repository. Das Etikett trägt nur ihren Fingerabdruck.
+      Das Gerät prüft damit das Zertifikat, das es vom Server lädt.
+    </p>
+  </section>
+
   <!-- Geräte -->
   <section id="sec-devices">
     <div class="section-head">
-      <h2>Geräte</h2>
+      <div>
+        <h2>Geräte</h2>
+        <p class="section-note">Wartende Geräte zuerst, darunter alle Geräte.</p>
+      </div>
       <span id="device-count" class="small muted"></span>
+    </div>
+
+    <div id="pending-box" class="hidden">
+      <h3 class="pending-head">Wartet auf Bestätigung <span id="pending-count" class="badge strong"></span></h3>
+      <div id="pending-list" class="pending-list"></div>
     </div>
 
     <div class="row toolbar">
@@ -73,7 +142,7 @@
           <option value="setup">Einrichtung offen</option>
         </select>
       </div>
-      <button type="button" id="device-create-open">Gerät anlegen</button>
+      <button type="button" id="device-create-open" class="primary">Gerät anlegen</button>
     </div>
 
     <div class="table-wrap">
@@ -92,12 +161,14 @@
   <!-- Firmware -->
   <section id="sec-firmware">
     <div class="section-head">
-      <h2>Firmware</h2>
+      <div>
+        <h2>Firmware</h2>
+        <p class="section-note">Datei signieren, hochladen, den Geräten zuweisen.</p>
+      </div>
       <span id="firmware-signing" class="small muted"></span>
     </div>
     <p class="small muted">
-      Datei signieren und dann hochladen. Der Name auf dem Server wird
-      <span class="mono">&lt;board&gt;_&lt;version&gt;.bin</span>.
+      Der Name auf dem Server wird <span class="mono">&lt;board&gt;_&lt;version&gt;.bin</span>.
       Ohne gültige Signatur wird die Datei abgelehnt, sobald ein öffentlicher Schlüssel hinterlegt ist.
     </p>
     <form id="firmware-upload" class="row">
@@ -121,7 +192,10 @@
   <!-- Protokoll -->
   <section id="sec-logs">
     <div class="section-head">
-      <h2>Protokoll</h2>
+      <div>
+        <h2>Protokoll</h2>
+        <p class="section-note">Anmeldungen, Einrichtungen, Updates und Fehler.</p>
+      </div>
       <span id="log-meta" class="small muted"></span>
     </div>
     <div class="row toolbar">
@@ -163,7 +237,10 @@
   <!-- Aufwachzeiten -->
   <section id="sec-schedule">
     <div class="section-head">
-      <h2>Aufwachzeiten</h2>
+      <div>
+        <h2>Aufwachzeiten</h2>
+        <p class="section-note">Wann die Displays den Plan holen.</p>
+      </div>
       <span id="schedule-settings" class="small muted"></span>
     </div>
     <p class="small muted">Ohne Einträge schläft jedes Gerät für seine eigene Zeit.</p>
@@ -191,7 +268,10 @@
   <!-- Lehrkräfte -->
   <section id="sec-teachers">
     <div class="section-head">
-      <h2>Lehrkräfte</h2>
+      <div>
+        <h2>Lehrkräfte</h2>
+        <p class="section-note">Kürzel aus dem Vertretungsplan und der Name auf dem Display.</p>
+      </div>
     </div>
     <form id="teacher-form" class="row toolbar">
       <div><label for="teacher-abbr">Kürzel</label><input id="teacher-abbr" required maxlength="20" size="6"></div>
@@ -267,13 +347,47 @@
         <div><label for="new-room">Raum</label><input id="new-room" name="room" required maxlength="40" size="10"></div>
         <div class="grow"><label for="new-name">Name (optional)</label><input id="new-name" name="name" maxlength="60" size="20"></div>
       </div>
-      <p class="small muted">Der Token wird nach dem Anlegen einmal angezeigt.</p>
+      <p class="small muted">
+        Danach kommt das Etikett mit dem QR-Code. Das Gerät ist noch nicht aktiv:
+        Es wartet, bis du es nach der Einrichtung bestätigst.
+      </p>
     </div>
     <footer>
       <button type="button" id="create-cancel">Abbrechen</button>
-      <button type="submit" id="create-submit" class="primary">Anlegen</button>
+      <button type="submit" id="create-submit" class="primary">Anlegen und Etikett zeigen</button>
     </footer>
   </form>
 </dialog>
+
+<dialog id="dialog-label" class="dialog">
+  <header><h3 id="label-title">Etikett</h3></header>
+  <div class="dialog-body">
+    <div id="label-card" class="label-card">
+      <div class="label-head">
+        <strong>Bert</strong>
+        <span id="label-room" class="mono"></span>
+      </div>
+      <img id="label-qr" alt="QR-Code für die Einrichtung">
+      <dl class="kv small">
+        <dt>Gerät</dt><dd id="label-id" class="mono"></dd>
+        <dt>WLAN</dt><dd id="label-ap" class="mono"></dd>
+        <dt>Passwort</dt><dd id="label-ap-pass" class="mono"></dd>
+        <dt>Code</dt><dd id="label-pair" class="mono"></dd>
+      </dl>
+      <p class="label-note small">
+        Handy mit dem WLAN oben verbinden, dann diesen Code scannen.
+        Beim ersten Mal ist das Netz offen; das Passwort aus dem QR gilt ab der nächsten
+        Einrichtung. Danach im Panel bestätigen. Etikett nach der Einrichtung abziehen.
+      </p>
+    </div>
+    <p id="label-warning" class="warn small hidden"></p>
+  </div>
+  <footer>
+    <button type="button" id="label-print">Drucken</button>
+    <button type="button" id="label-close" class="primary">Fertig</button>
+  </footer>
+</dialog>
+
+<div id="print-area" aria-hidden="true"></div>
 </body>
 </html>

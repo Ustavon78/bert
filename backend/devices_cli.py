@@ -39,6 +39,8 @@ def cmd_list() -> None:
         synced = "ok" if d.desired_hash and d.desired_hash == d.reported_hash else "open"
         seen = d.last_seen.strftime("%d.%m. %H:%M") if d.last_seen else "never"
         mode = d.mode if device_is_active(d.mode) else f"{d.mode}!"
+        if d.state and d.state != "active":
+            mode = d.state
         print(f"{d.id:<8}{d.room or '':<8}{mode:<13}{fw:<22}{synced:<8}{seen:<18}{d.rssi or ''}")
     print("\nA '!' after the mode means: not 'active', the device is treated as deactivated.")
 
