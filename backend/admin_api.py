@@ -191,7 +191,8 @@ def create_device(body: DeviceCreate, user: str = Depends(admin_auth)):
     return {
         "device": one_device(created["id"]),
         "setup": {
-            "ap_ssid": f"bert-{created['id']}",
+            # A device without settings has no id yet, so it opens "bert-setup".
+            "ap_ssid": "bert-setup",
             "setup_code": created["setup_code"],
             "enroll_code": created["enroll_code"],
             "pair_code": created["pair_code"],

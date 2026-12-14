@@ -360,7 +360,9 @@ function showLabel(device, setup) {
   $("label-title").textContent = "Etikett · Gerät " + device.id;
   $("label-room").textContent = device.room || "";
   $("label-id").textContent = device.id;
-  $("label-ap").textContent = info.ap_ssid || ("bert-" + device.id);
+  // Without settings the device has no id yet and opens "bert-setup".
+  $("label-ap").textContent = info.ap_ssid
+    || (device.state === "pending" ? "bert-setup" : "bert-" + device.id);
   // The first start is open. After the first save this code protects the setup WLAN, so the
   // label always shows it.
   $("label-ap-pass").textContent = info.setup_code || device.setup_code || "offen";
