@@ -273,6 +273,7 @@ pre {
 }
 .grid-form legend { font-size: 13px; padding: 0 6px; }
 
+.setup-start { margin: 0 0 14px; }
 .pending-head { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; }
 .pending-list { display: grid; gap: 8px; margin-bottom: 18px; }
 .pending-card {

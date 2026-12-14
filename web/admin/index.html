@@ -63,8 +63,8 @@
     </div>
 
     <ol class="steps">
-      <li><strong>Etikett drucken.</strong> Im Panel ein Gerät anlegen. Das Etikett enthält einen QR-Code
-        mit WLAN, Server und einem einmaligen Code.</li>
+      <li><strong>Etikett drucken.</strong> Unter „Geräte“ → „Gerät anlegen“. Danach erscheint das
+        Etikett mit dem QR-Code (WLAN, Server, einmaliger Code).</li>
       <li><strong>Handy verbinden.</strong> Das Gerät öffnet sein eigenes WLAN
         <span class="mono">bert-&lt;Nummer&gt;</span>. Beim ersten Mal ohne Passwort, 10 Minuten lang.</li>
       <li><strong>QR scannen.</strong> Mit der Kamera-App. Die Seite des Geräts öffnet sich und
@@ -72,6 +72,11 @@
       <li><strong>Bestätigen.</strong> Unter „Geräte“ steht das Gerät als „wartet“. Der Code daneben
         muss zum Etikett passen. Dann bestätigen und den Raum wählen.</li>
     </ol>
+
+    <div class="row setup-start">
+      <button type="button" id="setup-create-open" class="primary">Gerät anlegen und Etikett zeigen</button>
+      <span class="small muted">Der QR-Code steht auf dem Etikett, nicht auf dieser Seite.</span>
+    </div>
 
     <div id="setup-warning"></div>
 
@@ -84,7 +89,7 @@
       <fieldset>
         <legend>WLAN 1</legend>
         <div class="row">
-          <div class="grow"><label for="wifi-ssid">Name</label><input id="wifi-ssid" maxlength="32" autocomplete="off"></div>
+          <div class="grow"><label for="wifi-ssid">Name</label><input id="wifi-ssid" maxlength="32" autocomplete="off" placeholder="z. B. SchulWLAN"></div>
           <div class="grow"><label for="wifi-pass">Passwort</label><input id="wifi-pass" type="password" maxlength="63" autocomplete="new-password"></div>
         </div>
       </fieldset>

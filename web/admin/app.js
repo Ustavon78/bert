@@ -540,12 +540,15 @@ function openDeviceDialog(device) {
 $("device-search").addEventListener("input", debounce(renderDevices, 150));
 $("device-filter").addEventListener("change", renderDevices);
 
-$("device-create-open").addEventListener("click", () => {
+function openCreateDialog() {
   $("new-room").value = "";
   $("new-name").value = "";
   $("dialog-create").showModal();
   $("new-room").focus();
-});
+}
+
+$("device-create-open").addEventListener("click", openCreateDialog);
+$("setup-create-open").addEventListener("click", openCreateDialog);
 $("create-cancel").addEventListener("click", () => $("dialog-create").close());
 
 $("device-create").addEventListener("submit", async (event) => {
