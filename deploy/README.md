@@ -40,17 +40,17 @@ The display does not need a laptop or a cable. Everything travels in a QR code o
    WLAN 2 is optional, so a display keeps working when the school changes its WLAN.
 2. **Etikett drucken.** „Geräte“ → „Gerät anlegen“ → room → the label appears. Print it.
    The QR code carries the WLAN, the server address, the CA fingerprint and a one-time code.
-3. **Strom an.** A display without settings opens its own WLAN `bert-<id>` for 10 minutes.
+3. **Strom an.** A display without settings opens its own WLAN `bert-setup` for 10 minutes.
    The first time this network is open. Later the setup code from the label protects it.
    The open network only hands over the data; without the one-time code from the label a device
    cannot be added. It ends after 10 minutes and never opens by itself again.
-4. **QR scannen.** Connect the phone to `bert-<id>`, then scan the label with the normal camera
+4. **QR scannen.** Connect the phone to `bert-setup`, then scan the label with the normal camera
    app. The page of the display opens and takes over WLAN, server and code. Check it, save.
    The display restarts, joins the school WLAN and downloads the CA (checked against the
    fingerprint from the label).
 5. **Bestätigen.** The display sends its one-time code and appears under „Wartet auf
-   Bestätigung“ with a pair code. Compare it with the label and confirm. Only then the display
-   gets its image.
+   Bestätigung“ with a pair code. Compare it with the label and confirm. The display then gets
+   its first image within a few minutes; until then it checks in every two minutes.
 
 Three short presses on BOOT open the setup WLAN at any time. After six wake-ups in a row that
 fail, it opens by itself for 15 minutes. A wrong WLAN, a new router or a wrong server address

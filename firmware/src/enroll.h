@@ -17,5 +17,6 @@ bool fetchCa(Settings &s);
 EnrollResult enrollDevice(Settings &s);
 
 // Ask the server whether an admin has confirmed the device.
-// Returns "active", "enrolled", "pending" or "" when the request failed.
+// Returns "active", "enrolled", "pending", "invalid" (the server does not know the id)
+// or "" when the request failed.
 String enrollmentState(const Settings &s);

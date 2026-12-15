@@ -64,7 +64,7 @@ devices = Table(
     # Onboarding: pending (label printed) -> enrolled (device sent its code) -> active (admin confirmed).
     # Devices from before the onboarding default to active.
     Column("state", String(12), nullable=False, default="active", server_default="active", index=True),
-    Column("enroll_code", String(16)),                   # one-time code on the label
+    Column("enroll_code", String(16)),                   # code on the label; valid until the admin confirms
     Column("pair_code", String(8)),                     # shown in the panel, the admin confirms with it
     Column("enrolled_at", DateTime),                     # when the device sent its enroll code
     Column("desired_hash", String(64)),                  # Soll-Hash des Bildes (vom Renderer)

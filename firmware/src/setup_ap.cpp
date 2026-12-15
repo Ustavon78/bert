@@ -7,6 +7,7 @@
 
 #include "config.h"
 #include "display.h"
+#include "ota.h"
 #include "settings.h"
 
 static WebServer server(80);
@@ -274,6 +275,7 @@ void runSetupAp(bool onboarding) {
   const unsigned long limit = onboarding ? SETUP_AP_TIMEOUT_MS : SETUP_AP_FAIL_TIMEOUT_MS;
   unsigned long start = millis();
   while (!saved && millis() - start < limit) {
+    watchdogFeed();  // the access point can stay open for 10 or 15 minutes
     dns.processNextRequest();
     server.handleClient();
     delay(2);

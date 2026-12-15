@@ -5,6 +5,7 @@
 const API = "/api/admin";
 const WEEKDAYS = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
 const LOG_REFRESH_MS = 10000;
+const PENDING_REFRESH_MS = 5000;
 
 const KIND_LABELS = {
   admin: "Verwaltung",
@@ -307,6 +308,18 @@ function pendingDevices() {
   return state.devices.filter(device => device.state && device.state !== "active");
 }
 
+let pendingTimer = null;
+// A new device sends its code a few seconds after the setup. While a device waits for its
+// confirmation, ask the server again, so "Bestätigen" appears without a manual reload.
+function schedulePendingRefresh() {
+  clearTimeout(pendingTimer);
+  if (!pendingDevices().length) return;
+  pendingTimer = setTimeout(async () => {
+    if (!document.hidden) await loadDevices();
+    schedulePendingRefresh();
+  }, PENDING_REFRESH_MS);
+}
+
 function renderPending() {
   const list = pendingDevices();
   $("pending-box").classList.toggle("hidden", !list.length);
@@ -316,7 +329,7 @@ function renderPending() {
       el("div", {}, el("strong", { text: "Gerät " + device.id }), " · Raum " + device.room),
       el("div", { class: "small muted", text: device.state === "enrolled"
         ? "Hat sich gemeldet. Der Code muss zum Etikett passen."
-        : "Noch nicht gemeldet. Etikett scannen oder erneut drücken." })),
+        : "Noch nicht gemeldet. Gerät einschalten und Etikett scannen." })),
     el("div", { class: "pair", text: device.pair_code || "------", title: "Bestätigungscode" }),
     el("div", { class: "actions" },
       device.state === "enrolled"
@@ -378,10 +391,13 @@ function showLabel(device, setup) {
 function renderDevices() {
   const body = $("device-rows");
   renderPending();
+  schedulePendingRefresh();
   const devices = state.devices.filter(device => device.state === "active").filter(deviceMatches);
   $("device-count").textContent = devices.length + " von " + state.devices.length;
   if (!devices.length) {
-    body.replaceChildren(el("tr", {}, el("td", { colspan: "8", class: "muted", text: "Keine Geräte." })));
+    const text = pendingDevices().length
+      ? "Keine aktiven Geräte. Wartende Geräte stehen oben." : "Keine Geräte.";
+    body.replaceChildren(el("tr", {}, el("td", { colspan: "8", class: "muted", text })));
     return;
   }
   body.replaceChildren(...devices.map(device => {

@@ -39,6 +39,10 @@ void loadSettings(Settings &s) {
 }
 
 bool isActive(const Settings &s) {
+  // A stored code from a label means the device still has to enroll. Devices from before the
+  // onboarding have no code and no state, but id and token. A device without id and token
+  // has not enrolled yet, whatever the old state says.
+  if (s.enrollcode.length() || !s.id.length() || !s.token.length()) return false;
   return s.state.length() == 0 || s.state == "active";
 }
 
@@ -88,7 +92,15 @@ void saveSetupFields(const Settings &s) {
   prefs.putString("server", s.server);
   prefs.putString("server2", s.server2);
   if (s.setupcode.length()) prefs.putString("setupcode", s.setupcode);
-  if (s.enrollcode.length()) prefs.putString("enrollcode", s.enrollcode);
+  if (s.enrollcode.length()) {
+    // A code from a label starts a new enrollment: forget the old identity. The device must
+    // not act as active (with an old token) until the server has given it a new one.
+    prefs.putString("enrollcode", s.enrollcode);
+    prefs.putString("state", "pending");
+    prefs.remove("id");
+    prefs.remove("token");
+    prefs.remove("hash");
+  }
   if (s.pin.length()) prefs.putString("pin", s.pin);
   prefs.putBool("setup_used", true);  // reported once at the next check-in
   prefs.end();
@@ -118,6 +130,16 @@ void saveEnrollment(const String &id, const String &token, const String &state) 
 void saveEnrollmentState(const String &state) {
   prefs.begin(NAMESPACE, false);
   prefs.putString("state", state);
+  prefs.end();
+}
+
+void clearEnrollment() {
+  prefs.begin(NAMESPACE, false);
+  prefs.remove("id");
+  prefs.remove("token");
+  prefs.remove("state");
+  prefs.remove("enrollcode");
+  prefs.remove("hash");
   prefs.end();
 }
 
@@ -159,7 +181,8 @@ static void printHelp() {
 static void showSettings() {
   Settings s;
   loadSettings(s);
-  Serial.printf("state:  %s\n", isActive(s) ? "active" : s.state.c_str());
+  const char *state = isActive(s) ? "active" : (s.state.length() ? s.state.c_str() : "pending");
+  Serial.printf("state:  %s\n", state);
   Serial.printf("ssid:   %s\n", s.ssid.c_str());
   Serial.printf("pass:   %s\n", s.pass.length() ? "(set)" : "(empty)");
   Serial.printf("ssid2:  %s\n", s.ssid2.c_str());

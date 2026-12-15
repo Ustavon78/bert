@@ -107,6 +107,7 @@ bool downloadImage(const Settings &s, uint8_t *buffer, size_t bufferSize, String
   size_t total = 0;
   unsigned long lastData = millis();
   while ((http.connected() || stream->available()) && total < (size_t)length) {
+    watchdogFeed();
     size_t available = stream->available();
     if (available) {
       size_t n = stream->readBytes(buffer + total, min(available, (size_t)length - total));

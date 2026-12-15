@@ -47,6 +47,8 @@ void saveCa(const String &ca);
 void savePrimaryServer(const String &url);
 void saveEnrollment(const String &id, const String &token, const String &state);
 void saveEnrollmentState(const String &state);
+// Forget id, token, state, enroll code and image hash (the device is unknown to the server).
+void clearEnrollment();
 
 // Counts wake-ups that failed since the last success. Used to open the setup WLAN after
 // repeated failures, so that no display is ever locked out.

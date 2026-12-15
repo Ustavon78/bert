@@ -110,6 +110,8 @@ EnrollResult enrollDevice(Settings &s) {
     return EnrollResult::NetworkError;
   }
   saveEnrollment(id, token, "enrolled");
+  saveHash("");          // a new device has not drawn any image yet
+  clearSetupPending();   // that was the onboarding, not an unexpected setup change
   s.id = id;
   s.token = token;
   s.state = "enrolled";
@@ -130,6 +132,10 @@ String enrollmentState(const Settings &s) {
   int code = http.GET();
   String answer = code == 200 ? http.getString() : String("");
   http.end();
+  if (code == 401) {
+    Serial.println(F("enroll status: the server does not know this device"));
+    return "invalid";
+  }
   if (code != 200) {
     Serial.printf("enroll status: HTTP %d\n", code);
     return "";

@@ -82,8 +82,10 @@ static void waitForConfirmation(Settings &s) {
   Serial.println(F("Waiting for the confirmation in the admin page"));
   displayMessage(F("Bert einrichten"), s.id.length() ? String("Gerät " + s.id) : String("Neues Gerät"),
                  F("Wartet auf Freigabe"));
+  watchdogFeed();
 
-  if (!s.id.length() || !s.token.length()) {
+  // A code from a label (new device or a new label) always goes to the server first.
+  if (s.enrollcode.length() || !s.id.length() || !s.token.length()) {
     EnrollResult result = enrollDevice(s);
     if (result == EnrollResult::WrongCode) {
       Serial.println(F("The code from the label is unknown or already used"));
@@ -96,12 +98,25 @@ static void waitForConfirmation(Settings &s) {
 
   unsigned long start = millis();
   while (millis() - start < ENROLL_POLL_TOTAL_MS) {
+    watchdogFeed();  // waiting for an admin can take several minutes
     String state = enrollmentState(s);
     if (state == "active") {
       saveEnrollmentState("active");
       s.state = "active";
       Serial.println(F("Confirmed by the admin"));
       return;
+    }
+    if (state == "invalid") {
+      // The server does not know this id (any more), for example the device was deleted.
+      Serial.println(F("The server does not know this device: forgetting id and token"));
+      clearEnrollment();
+      s.id = "";
+      s.token = "";
+      s.state = "";
+      s.enrollcode = "";
+      displayMessage(F("Bert einrichten"), F("Gerät unbekannt"), F("BOOT dreimal: neu einrichten"));
+      runSetupAp(false);
+      sleepFor(ENROLL_RETRY_SLEEP_SECONDS);
     }
     delay(ENROLL_POLL_MS);
   }

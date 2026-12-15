@@ -53,6 +53,11 @@ DEVICE_REQUESTS_PER_MINUTE = int(os.getenv("DEVICE_REQUESTS_PER_MINUTE", "60"))
 # Seconds a device stays awake after our answer (download + refresh). The sleep time is
 # shortened by this, so that the device wakes up close to the scheduled time.
 BUSY_SECONDS = {"image": 40, "ota": 90}
+# A device that was just confirmed has no image yet, and the renderer only draws for active
+# devices. Until the first image is there, the device checks in again every few minutes
+# (for this long after the enrollment) instead of sleeping for hours right after confirmation.
+FIRST_IMAGE_POLL_SECONDS = int(os.getenv("FIRST_IMAGE_POLL_SECONDS", "120"))
+FIRST_IMAGE_WINDOW_SECONDS = int(os.getenv("FIRST_IMAGE_WINDOW_SECONDS", "7200"))
 
 log = logging.getLogger("uvicorn.error")
 
@@ -157,6 +162,8 @@ def enroll(body: Enroll, request: Request):
     """A display sends the code from its label and gets its id and token.
 
     The device is `enrolled` afterwards, not `active`: an admin still has to confirm it.
+    The code stays valid until the confirmation, so the device can repeat the enrollment
+    (for example after a reset) without a new label. confirm_device() clears it.
     """
     _limit_enroll(request)
     code = body.code.strip().upper()
@@ -169,7 +176,7 @@ def enroll(body: Enroll, request: Request):
             raise HTTPException(status_code=404, detail="Unknown or already used setup code")
         conn.execute(update(devices).where(devices.c.id == dev.id).values(
             token_hash=hashlib.sha256(token.encode()).hexdigest(),
-            state=STATE_ENROLLED, enrolled_at=now, enroll_code=None,
+            state=STATE_ENROLLED, enrolled_at=now,
             board=body.board or dev.board, reported_fw=body.fw or dev.reported_fw,
         ))
         record_event("setup", f"Gerät {dev.id} hat sich mit seinem Etikett gemeldet",
@@ -279,6 +286,11 @@ def checkin(body: Checkin, dev=Depends(limited_device)):
             entries = load_entries(conn)
         # Without schedule entries the fixed per-device sleep time is used.
         sleep = sleep_seconds(now, entries, dev.id, BUSY_SECONDS.get(action, 0), dev.sleep_seconds)
+        # A freshly confirmed device has no image on its display yet and none rendered yet:
+        # let it wake up soon again until the first image is there.
+        if (dev.desired_hash is None and dev.reported_hash is None and dev.enrolled_at is not None
+                and (now - dev.enrolled_at).total_seconds() < FIRST_IMAGE_WINDOW_SECONDS):
+            sleep = min(sleep, FIRST_IMAGE_POLL_SECONDS)
         # The update is done once the device reports the desired version.
         if dev.desired_fw and body.fw == dev.desired_fw and (dev.ota_force or dev.ota_after):
             values["ota_force"] = False
