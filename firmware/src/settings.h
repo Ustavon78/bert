@@ -15,7 +15,7 @@ struct Settings {
   String token;      // device token, comes from the server at enrollment
   String ca;         // CA certificate of the server (DER as base64, one line), needed for https://
   String setupcode;  // WPA2 password of the setup access point
-  String enrollcode; // one-time code from the label (setup page only)
+  String enrollcode; // code from the label (setup page or console), valid until the confirmation
   String pin;        // first 16 hex characters of the CA SHA-256, from the label
   String state;      // "" (old devices) | enrolled | active
 };
@@ -49,6 +49,8 @@ void saveEnrollment(const String &id, const String &token, const String &state);
 void saveEnrollmentState(const String &state);
 // Forget id, token, state, enroll code and image hash (the device is unknown to the server).
 void clearEnrollment();
+// Forget only the code from the label (the device keeps its id and token).
+void clearEnrollCode();
 
 // Counts wake-ups that failed since the last success. Used to open the setup WLAN after
 // repeated failures, so that no display is ever locked out.

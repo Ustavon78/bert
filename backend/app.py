@@ -12,7 +12,7 @@ Endpoints:
     POST /api/checkin                    device reports its state, server answers with an action
     GET  /api/image                      current image of the device (two bit planes, 96000 bytes)
     GET  /api/firmware/{board}/{ver}     firmware binary, only the version assigned to the device
-    POST /api/enroll                     new device sends the one-time code from its label
+    POST /api/enroll                     new device sends the code from its label
     GET  /api/enroll/status              is the device confirmed by an admin yet?
     GET  /api/ca                         the CA certificate (public, one line of base64)
     GET  /api/health                     liveness check (no authentication)
@@ -133,7 +133,7 @@ def limited_device(dev=Depends(current_device)):
 # --------------------------------------------------------------------------
 # Onboarding: a new display learns its id and token from the server
 # --------------------------------------------------------------------------
-# The enroll code is one-time. Limit per address, so that guessing is pointless.
+# The enroll code is valid until the admin confirms. Limit per address, so that guessing is pointless.
 ENROLL_PER_MINUTE = int(os.getenv("ENROLL_REQUESTS_PER_MINUTE", "5"))
 _enroll_hits: dict[str, list[float]] = {}
 
@@ -152,7 +152,7 @@ def _limit_enroll(request: Request) -> None:
 
 
 class Enroll(BaseModel):
-    code: str = Field(min_length=4, max_length=16)   # one-time code from the label
+    code: str = Field(min_length=4, max_length=16)   # code from the label, valid until the confirmation
     fw: str = Field("", max_length=20)
     board: str = Field("", max_length=30)
 
@@ -288,8 +288,8 @@ def checkin(body: Checkin, dev=Depends(limited_device)):
         sleep = sleep_seconds(now, entries, dev.id, BUSY_SECONDS.get(action, 0), dev.sleep_seconds)
         # A freshly confirmed device has no image on its display yet and none rendered yet:
         # let it wake up soon again until the first image is there.
-        if (dev.desired_hash is None and dev.reported_hash is None and dev.enrolled_at is not None
-                and (now - dev.enrolled_at).total_seconds() < FIRST_IMAGE_WINDOW_SECONDS):
+        if (dev.desired_hash is None and dev.reported_hash is None and dev.confirmed_at is not None
+                and (now - dev.confirmed_at).total_seconds() < FIRST_IMAGE_WINDOW_SECONDS):
             sleep = min(sleep, FIRST_IMAGE_POLL_SECONDS)
         # The update is done once the device reports the desired version.
         if dev.desired_fw and body.fw == dev.desired_fw and (dev.ota_force or dev.ota_after):

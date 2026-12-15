@@ -315,15 +315,21 @@ function schedulePendingRefresh() {
   clearTimeout(pendingTimer);
   if (!pendingDevices().length) return;
   pendingTimer = setTimeout(async () => {
-    if (!document.hidden) await loadDevices();
+    if (!document.hidden) await Promise.all([loadDevices(), loadStatus()]);
     schedulePendingRefresh();
   }, PENDING_REFRESH_MS);
 }
 
+let pendingSignature = "";
 function renderPending() {
   const list = pendingDevices();
   $("pending-box").classList.toggle("hidden", !list.length);
   $("pending-count").textContent = String(list.length);
+  // Only rebuild the cards when something changed: a click must not hit a replaced button.
+  const signature = JSON.stringify(list.map(device => [device.id, device.state, device.pair_code,
+    device.room, device.enrolled_at]));
+  if (signature === pendingSignature) return;
+  pendingSignature = signature;
   $("pending-list").replaceChildren(...list.map(device => el("div", { class: "pending-card" },
     el("div", { class: "who" },
       el("div", {}, el("strong", { text: "Gerät " + device.id }), " · Raum " + device.room),

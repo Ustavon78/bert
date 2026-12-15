@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Setup label for a new display: QR code, one-time enroll code and the school WLAN profile.
+"""Setup label for a new display: QR code, enroll code and the school WLAN profile.
 
 The label carries everything the display needs before it is in the real WLAN:
 

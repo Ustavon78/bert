@@ -93,13 +93,11 @@ void saveSetupFields(const Settings &s) {
   prefs.putString("server2", s.server2);
   if (s.setupcode.length()) prefs.putString("setupcode", s.setupcode);
   if (s.enrollcode.length()) {
-    // A code from a label starts a new enrollment: forget the old identity. The device must
-    // not act as active (with an old token) until the server has given it a new one.
+    // A code from a label starts a new enrollment: the device must not act as active (with an
+    // old token) until the server has given it a new one. The old id and token stay stored,
+    // so the device can fall back to them when the code is not valid.
     prefs.putString("enrollcode", s.enrollcode);
     prefs.putString("state", "pending");
-    prefs.remove("id");
-    prefs.remove("token");
-    prefs.remove("hash");
   }
   if (s.pin.length()) prefs.putString("pin", s.pin);
   prefs.putBool("setup_used", true);  // reported once at the next check-in
@@ -123,7 +121,7 @@ void saveEnrollment(const String &id, const String &token, const String &state) 
   prefs.putString("id", id);
   prefs.putString("token", token);
   prefs.putString("state", state);
-  prefs.remove("enrollcode");  // one-time code, not needed any more
+  prefs.remove("enrollcode");  // enrolled, the code from the label is not needed any more
   prefs.end();
 }
 
@@ -140,6 +138,12 @@ void clearEnrollment() {
   prefs.remove("state");
   prefs.remove("enrollcode");
   prefs.remove("hash");
+  prefs.end();
+}
+
+void clearEnrollCode() {
+  prefs.begin(NAMESPACE, false);
+  prefs.remove("enrollcode");
   prefs.end();
 }
 
@@ -169,6 +173,7 @@ static void printHelp() {
   Serial.println(F("  set token <value>    device token (normally from the label)"));
   Serial.println(F("  set ca <base64>      CA certificate of the server (one line, needed for https://)"));
   Serial.println(F("  set setupcode <code> WPA2 password of the setup WLAN (8+ characters)"));
+  Serial.println(F("  set enrollcode <code> code from the label (starts the enrollment)"));
   Serial.println(F("  set pin <hex>        CA fingerprint from the label (16 hex characters)"));
   Serial.println(F("  setup-wlan           start the setup WLAN (10 minutes)"));
   Serial.println(F("  batt                 show the battery voltage"));
@@ -251,7 +256,7 @@ static bool handleCommand(String line) {
     String value = rest.substring(space + 1);
     if (key != "ssid" && key != "pass" && key != "ssid2" && key != "pass2" && key != "server" &&
         key != "server2" && key != "id" && key != "token" && key != "ca" && key != "setupcode" &&
-        key != "pin") {
+        key != "enrollcode" && key != "pin") {
       Serial.println(F("ERROR unknown key"));
       return false;
     }
@@ -281,6 +286,14 @@ static bool handleCommand(String line) {
       for (size_t i = 0; valid && i < value.length(); i++) valid = isalnum((unsigned char)value[i]);
       if (!valid) {
         Serial.println(F("ERROR the setup code must be 8 to 32 letters or digits"));
+        return false;
+      }
+    }
+    if (key == "enrollcode") {
+      value.trim();
+      value.toUpperCase();
+      if (value.length() < 4 || value.length() > 16) {
+        Serial.println(F("ERROR the code from the label has 4 to 16 characters"));
         return false;
       }
     }

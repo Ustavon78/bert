@@ -80,21 +80,31 @@ static bool connectAnyWifi(const Settings &s) {
 // Ask the server for the confirmation and wait for the admin. Never returns without "active".
 static void waitForConfirmation(Settings &s) {
   Serial.println(F("Waiting for the confirmation in the admin page"));
-  displayMessage(F("Bert einrichten"), s.id.length() ? String("Gerät " + s.id) : String("Neues Gerät"),
-                 F("Wartet auf Freigabe"));
-  watchdogFeed();
 
   // A code from a label (new device or a new label) always goes to the server first.
   if (s.enrollcode.length() || !s.id.length() || !s.token.length()) {
     EnrollResult result = enrollDevice(s);
     if (result == EnrollResult::WrongCode) {
       Serial.println(F("The code from the label is unknown or already used"));
+      if (s.id.length() && s.token.length() && enrollmentState(s) == "active") {
+        // The device still has its old identity (an old label was scanned again): keep it.
+        Serial.println(F("The old identity is still active, keeping it"));
+        clearEnrollCode();
+        saveEnrollmentState("active");
+        s.enrollcode = "";
+        s.state = "active";
+        return;
+      }
       displayMessage(F("Bert einrichten"), F("Code ungültig"), F("BOOT dreimal: neu einrichten"));
       runSetupAp(true);  // let the user scan a new label
       sleepFor(ENROLL_RETRY_SLEEP_SECONDS);
     }
     if (result != EnrollResult::Ok) failAndSleep(ENROLL_RETRY_SLEEP_SECONDS);
   }
+
+  displayMessage(F("Bert einrichten"), s.id.length() ? String("Gerät " + s.id) : String("Neues Gerät"),
+                 F("Wartet auf Freigabe"));
+  watchdogFeed();
 
   unsigned long start = millis();
   while (millis() - start < ENROLL_POLL_TOTAL_MS) {

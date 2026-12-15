@@ -67,6 +67,7 @@ devices = Table(
     Column("enroll_code", String(16)),                   # code on the label; valid until the admin confirms
     Column("pair_code", String(8)),                     # shown in the panel, the admin confirms with it
     Column("enrolled_at", DateTime),                     # when the device sent its enroll code
+    Column("confirmed_at", DateTime),                    # when the admin confirmed the device
     Column("desired_hash", String(64)),                  # Soll-Hash des Bildes (vom Renderer)
     Column("reported_hash", String(64)),                 # Hash, den das Display zuletzt meldete
     Column("desired_fw", String(20)),                    # Soll-Firmwareversion

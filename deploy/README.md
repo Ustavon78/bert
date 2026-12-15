@@ -39,16 +39,17 @@ The display does not need a laptop or a cable. Everything travels in a QR code o
 1. **WLAN einmal eintragen.** Admin page → „Einrichtung“ → WLAN 1 (name and password).
    WLAN 2 is optional, so a display keeps working when the school changes its WLAN.
 2. **Etikett drucken.** „Geräte“ → „Gerät anlegen“ → room → the label appears. Print it.
-   The QR code carries the WLAN, the server address, the CA fingerprint and a one-time code.
+   The QR code carries the WLAN, the server address, the CA fingerprint and the code from the
+   label (valid until the admin confirms).
 3. **Strom an.** A display without settings opens its own WLAN `bert-setup` for 10 minutes.
    The first time this network is open. Later the setup code from the label protects it.
-   The open network only hands over the data; without the one-time code from the label a device
+   The open network only hands over the data; without the code from the label a device
    cannot be added. It ends after 10 minutes and never opens by itself again.
 4. **QR scannen.** Connect the phone to `bert-setup`, then scan the label with the normal camera
    app. The page of the display opens and takes over WLAN, server and code. Check it, save.
    The display restarts, joins the school WLAN and downloads the CA (checked against the
    fingerprint from the label).
-5. **Bestätigen.** The display sends its one-time code and appears under „Wartet auf
+5. **Bestätigen.** The display sends its code and appears under „Wartet auf
    Bestätigung“ with a pair code. Compare it with the label and confirm. The display then gets
    its first image within a few minutes; until then it checks in every two minutes.
 
@@ -59,7 +60,7 @@ therefore never locks a display out.
 ### Without the QR code
 
 The serial console still works. Reset the display and type within 10 seconds (`help` shows all
-commands). The same values, one line each:
+commands). One value per line:
 
 ```
 set ssid <WiFi name>
@@ -69,13 +70,13 @@ set pass2 <password of the second WiFi>
 set server https://<ip>
 set server2 <second server address, optional>
 set ca <content of certs/public/ca.b64>
-set id <id>
-set token <token>
+set enrollcode <code from the label>
 start
 ```
 
-The ID and the token come from the server. `./epaper add-device ROOM` prints them, or the
-admin page under „Token erneuern“. The code from the label is not needed then.
+`set enrollcode` starts the same enrollment as the QR code: the display gets its id and token
+from the server and waits for the confirmation in the admin page. `set id` and `set token`
+still exist for displays from before the onboarding.
 
 ## Daily use
 

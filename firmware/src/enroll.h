@@ -13,7 +13,7 @@ enum class EnrollResult { Ok, WrongCode, NetworkError };
 // Without a CA the device cannot check the server later, so this must succeed for https://.
 bool fetchCa(Settings &s);
 
-// Send the one-time code from the label. On success the id and the token are stored.
+// Send the code from the label. On success the id and the token are stored.
 EnrollResult enrollDevice(Settings &s);
 
 // Ask the server whether an admin has confirmed the device.

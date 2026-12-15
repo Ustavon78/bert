@@ -21,7 +21,7 @@ from db import STATE_PENDING, devices, engine
 def create_device(room: str, name: str | None = None) -> dict:
     """Legt ein Display an und gibt die Daten für das Etikett zurück."""
     setup_code = secrets.token_hex(4)            # 8 characters, WLAN password of the setup WLAN
-    enroll_code = secrets.token_hex(4).upper()   # 8 characters, one-time code on the label
+    enroll_code = secrets.token_hex(4).upper()   # 8 characters, code on the label (valid until confirm)
     pair_code = str(secrets.randbelow(900000) + 100000)  # shown in the panel for the confirmation
     with engine.begin() as conn:
         existing = set(conn.execute(select(devices.c.id)).scalars())
@@ -56,7 +56,7 @@ if __name__ == "__main__":
         sys.exit('Aufruf: python add_device.py RAUM ["NAME"]')
     created = create_device(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None)
     print(f"ID:          {created['id']}")
-    print(f"Etikett:     {created['enroll_code']}  (einmalig, steht im QR-Code)")
+    print(f"Etikett:     {created['enroll_code']}  (steht im QR-Code, gilt bis zur Bestätigung)")
     print(f"Bestätigen:  {created['pair_code']}  (zeigt das Panel an)")
     print(f"Setup-WLAN:  Bert, Passwort {created['setup_code']}")
     print("Das Etikett mit dem QR-Code druckt das Panel: Geräte -> Etikett.")

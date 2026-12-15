@@ -120,6 +120,7 @@ def device_dict(d, now: datetime, entries) -> dict:
         "pair_code": d.pair_code,
         "enroll_code": d.enroll_code,
         "enrolled_at": d.enrolled_at,
+        "confirmed_at": d.confirmed_at,
         "last_error": d.last_error, "last_error_at": d.last_error_at,
         "security": {"secure_boot": d.secure_boot, "flash_encryption": d.flash_encryption},
         "setup_code": d.setup_code,
@@ -231,7 +232,7 @@ def confirm_device(device_id: str, user: str = Depends(admin_auth)):
             raise HTTPException(status_code=409,
                                 detail="The device has not sent its setup code yet")
         conn.execute(update(devices).where(devices.c.id == device_id)
-                     .values(state=STATE_ACTIVE, enroll_code=None))
+                     .values(state=STATE_ACTIVE, enroll_code=None, confirmed_at=datetime.now()))
     audit(user, f"confirmed device {device_id} (pair code {device.pair_code or '-'})")
     return one_device(device_id)
 
